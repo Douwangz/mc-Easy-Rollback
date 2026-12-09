@@ -1,0 +1,47 @@
+plugins {
+    id 'java-library'
+    id 'com.gtnewhorizons.retrofuturagradle' version '1.4.9'
+}
+
+group = 'com.easyrollback'
+version = '0.1.0'
+archivesBaseName = 'easyrollback-forge-1.12.2'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+minecraft {
+    mcVersion = '1.12.2'
+    mcpMappingChannel = 'stable'
+    mcpMappingVersion = '39'
+}
+
+repositories {
+    maven {
+        name = 'Aliyun Public'
+        url = 'https://maven.aliyun.com/repository/public'
+    }
+    mavenCentral()
+    maven {
+        name = 'GTNH Maven'
+        url = 'https://nexus.gtnewhorizons.com/repository/public/'
+    }
+}
+
+dependencies {
+    implementation 'com.easyrollback:core:0.1.0'
+}
+
+tasks.named('jar') {
+    dependsOn gradle.includedBuild('core').task(':jar')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from {
+        zipTree(file('../core/build/libs/core-0.1.0.jar'))
+    }
+}

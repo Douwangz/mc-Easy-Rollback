@@ -1,0 +1,44 @@
+plugins {
+    id 'java-library'
+    id 'net.minecraftforge.gradle' version '6.0.29'
+}
+
+group = 'com.easyrollback'
+version = '0.1.0'
+archivesBaseName = 'easyrollback-forge-1.20.1'
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+}
+
+repositories {
+    maven {
+        name = 'Aliyun Public'
+        url = 'https://maven.aliyun.com/repository/public'
+    }
+    maven {
+        name = 'Forge Maven'
+        url = 'https://maven.minecraftforge.net'
+    }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.2.0'
+    implementation 'com.easyrollback:core:0.1.0'
+}
+
+tasks.named('jar') {
+    dependsOn gradle.includedBuild('core').task(':jar')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from {
+        zipTree(file('../core/build/libs/core-0.1.0.jar'))
+    }
+    finalizedBy 'reobfJar'
+}

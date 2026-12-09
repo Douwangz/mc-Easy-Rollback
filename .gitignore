@@ -1,0 +1,33 @@
+# Gradle
+.gradle/
+**/.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Minecraft / Loader runtime directories
+**/run/
+**/logs/
+**/crash-reports/
+**/saves/
+**/easyrollback_backups/
+**/easyrollback_thumbs/
+
+# Build output distribution folder
+dist/
+
+# IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+eclipse/
+out/
+bin/
+
+# OS & temporary files
+*.log
+*.hprof
+*.tmp
+.DS_Store
+Thumbs.db

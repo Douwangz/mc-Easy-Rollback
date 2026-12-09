@@ -1,0 +1,333 @@
+package com.easyrollback.core.backup;
+
+import com.easyrollback.core.model.BackupMetadata;
+import com.easyrollback.core.model.BackupScope;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+/**
+ * Handles whole-world differential backups covering all loaded dimensions' MCA regions
+ * plus {@code level.dat} and {@code playerdata/} under {@code <backupRoot>/whole_world/}.
+ */
+public final class WholeWorldBackupEngine {
+
+    private static final String WHOLE_WORLD_DIR = "whole_world";
+    private static final String META_DIR = "meta";
+    private static final String WORLD_MANIFEST_FILE = "world_manifest.properties";
+
+    private final McaDiffDetector diffDetector = new McaDiffDetector();
+    private final BackupArchiveLayout archiveLayout = new BackupArchiveLayout();
+
+    public File getWholeWorldRoot(File backupRoot) {
+        return new File(backupRoot, WHOLE_WORLD_DIR);
+    }
+
+    public File getMetaSnapshotDir(File backupRoot, String backupId) {
+        return new File(new File(getWholeWorldRoot(backupRoot), META_DIR), backupId);
+    }
+
+    public File getOnlinePlayersDir(File backupRoot, String backupId) {
+        return new File(getMetaSnapshotDir(backupRoot, backupId), "online_players");
+    }
+
+    public File getOfflinePlayerDataDir(File backupRoot, String backupId) {
+        return new File(getMetaSnapshotDir(backupRoot, backupId), "playerdata");
+    }
+
+    public File getArchivedLevelDat(File backupRoot, String backupId) {
+        return new File(getMetaSnapshotDir(backupRoot, backupId), "level.dat");
+    }
+
+    public void restoreOfflinePlayerData(File backupRoot, String backupId, File worldRootDir) throws IOException {
+        if (backupRoot == null || worldRootDir == null || backupId == null || backupId.isEmpty()) {
+            return;
+        }
+        File archivedPlayerDir = getOfflinePlayerDataDir(backupRoot, backupId);
+        if (!archivedPlayerDir.isDirectory()) {
+            return;
+        }
+        File targetPlayerDir = new File(worldRootDir, "playerdata");
+        if (!targetPlayerDir.exists() && !targetPlayerDir.mkdirs()) {
+            throw new IOException("Failed to create target playerdata dir: " + targetPlayerDir.getAbsolutePath());
+        }
+        File[] files = archivedPlayerDir.listFiles();
+        if (files != null) {
+            for (File pf : files) {
+                if (pf.isFile()) {
+                    Files.copy(
+                            pf.toPath(),
+                            new File(targetPlayerDir, pf.getName()).toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+
+    public BackupMetadata createWholeWorldBackup(
+            File backupRoot,
+            File worldRootDir,
+            Map<Integer, File> dimensionRegionDirs,
+            String latestBackupId,
+            String note,
+            boolean autoBackup) throws IOException {
+        long now = System.currentTimeMillis();
+        String backupId = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date(now));
+        File wholeWorldRoot = getWholeWorldRoot(backupRoot);
+
+        List<String> coveredMcaNames = new ArrayList<String>();
+        List<String> dimIdsStr = new ArrayList<String>();
+        long totalArchivedBytes = 0L;
+
+        for (Map.Entry<Integer, File> entry : dimensionRegionDirs.entrySet()) {
+            int dimId = entry.getKey().intValue();
+            File regionDir = entry.getValue();
+            dimIdsStr.add(Integer.toString(dimId));
+
+            Map<String, McaFileFingerprint> prevFps = archiveLayout.loadLatestFingerprints(
+                    wholeWorldRoot,
+                    dimId,
+                    latestBackupId);
+            Map<String, String> sourceMap = archiveLayout.loadMcaSourceMap(
+                    wholeWorldRoot,
+                    dimId,
+                    latestBackupId);
+
+            McaDiffDetector.DiffResult diff = diffDetector.detectChanges(regionDir, prevFps);
+            File snapshotRegionDir = archiveLayout.getSnapshotRegionDir(wholeWorldRoot, dimId, backupId);
+            if (!snapshotRegionDir.exists() && !snapshotRegionDir.mkdirs()) {
+                throw new IOException("Failed to create whole-world snapshot region dir: "
+                        + snapshotRegionDir.getAbsolutePath());
+            }
+
+            List<String> dimChanged = new ArrayList<String>();
+            long dimBytes = 0L;
+            for (File changedFile : diff.getChangedFiles()) {
+                String name = changedFile.getName();
+                File dest = new File(snapshotRegionDir, name);
+                Files.copy(changedFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                dimChanged.add(name);
+                coveredMcaNames.add("dim" + dimId + ":" + name);
+                long len = dest.length();
+                dimBytes += len;
+                totalArchivedBytes += len;
+                sourceMap.put(name, backupId);
+            }
+            sourceMap.keySet().retainAll(diff.getCurrentFingerprints().keySet());
+
+            BackupMetadata dimStub = new BackupMetadata(
+                    BackupMetadata.CURRENT_FORMAT_VERSION,
+                    backupId,
+                    now,
+                    dimId,
+                    dimChanged,
+                    note,
+                    autoBackup,
+                    dimBytes);
+            archiveLayout.writeManifest(wholeWorldRoot, dimStub, diff.getCurrentFingerprints(), sourceMap);
+        }
+
+        // Copy level.dat and playerdata/*.dat into meta/<backupId>/
+        File metaSnapshotDir = new File(new File(wholeWorldRoot, META_DIR), backupId);
+        if (!metaSnapshotDir.exists() && !metaSnapshotDir.mkdirs()) {
+            throw new IOException("Failed to create meta snapshot dir: " + metaSnapshotDir.getAbsolutePath());
+        }
+
+        if (worldRootDir != null) {
+            File levelDat = new File(worldRootDir, "level.dat");
+            if (levelDat.isFile()) {
+                File destLevelDat = new File(metaSnapshotDir, "level.dat");
+                Files.copy(levelDat.toPath(), destLevelDat.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                totalArchivedBytes += destLevelDat.length();
+            }
+
+            File playerDataDir = new File(worldRootDir, "playerdata");
+            if (playerDataDir.isDirectory()) {
+                File destPlayerDir = new File(metaSnapshotDir, "playerdata");
+                if (!destPlayerDir.exists() && !destPlayerDir.mkdirs()) {
+                    throw new IOException("Failed to create playerdata dir: " + destPlayerDir.getAbsolutePath());
+                }
+                File[] playerFiles = playerDataDir.listFiles();
+                if (playerFiles != null) {
+                    for (File pf : playerFiles) {
+                        if (pf.isFile()) {
+                            File destPf = new File(destPlayerDir, pf.getName());
+                            Files.copy(pf.toPath(), destPf.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                            totalArchivedBytes += destPf.length();
+                        }
+                    }
+                }
+            }
+        }
+
+        Properties worldProps = new Properties();
+        worldProps.setProperty("backupId", backupId);
+        worldProps.setProperty("timestamp", Long.toString(now));
+        worldProps.setProperty("note", note != null ? note : "");
+        worldProps.setProperty("autoBackup", Boolean.toString(autoBackup));
+        worldProps.setProperty("sizeBytes", Long.toString(totalArchivedBytes));
+        worldProps.setProperty("changedFiles", joinComma(coveredMcaNames));
+        worldProps.setProperty("dimensions", joinComma(dimIdsStr));
+        writeWorldManifest(metaSnapshotDir, worldProps);
+
+        return new BackupMetadata(
+                BackupMetadata.CURRENT_FORMAT_VERSION,
+                backupId,
+                now,
+                BackupMetadata.WHOLE_WORLD_DIM_ID,
+                coveredMcaNames,
+                note,
+                autoBackup,
+                totalArchivedBytes,
+                BackupScope.WHOLE_WORLD);
+    }
+
+    public void updateWholeWorldNote(File backupRoot, String backupId, String newNote) throws IOException {
+        File metaDir = new File(new File(getWholeWorldRoot(backupRoot), META_DIR), backupId);
+        File manifest = new File(metaDir, WORLD_MANIFEST_FILE);
+        if (!manifest.isFile()) {
+            return;
+        }
+        Properties props = new Properties();
+        InputStreamReader reader = new InputStreamReader(new FileInputStream(manifest), StandardCharsets.UTF_8);
+        try {
+            props.load(reader);
+        } finally {
+            reader.close();
+        }
+        props.setProperty("note", newNote != null ? newNote : "");
+        writeWorldManifest(metaDir, props);
+    }
+
+    public void deleteWholeWorldSnapshot(
+            File backupRoot,
+            String deleteBackupId,
+            List<String> remainingOldestFirst,
+            Collection<Integer> knownDimIds) throws IOException {
+        File wholeWorldRoot = getWholeWorldRoot(backupRoot);
+        if (knownDimIds != null) {
+            for (Integer dimId : knownDimIds) {
+                archiveLayout.promoteAndDeleteSnapshot(
+                        wholeWorldRoot,
+                        dimId.intValue(),
+                        deleteBackupId,
+                        remainingOldestFirst);
+            }
+        }
+        File metaDir = new File(new File(wholeWorldRoot, META_DIR), deleteBackupId);
+        deleteRecursively(metaDir);
+    }
+
+    public List<BackupMetadata> scanCommittedSnapshots(File backupRoot) {
+        List<BackupMetadata> committed = new ArrayList<BackupMetadata>();
+        if (backupRoot == null) {
+            return committed;
+        }
+        File metaRoot = new File(getWholeWorldRoot(backupRoot), META_DIR);
+        if (!metaRoot.isDirectory()) {
+            return committed;
+        }
+        File[] dirs = metaRoot.listFiles();
+        if (dirs == null) {
+            return committed;
+        }
+        for (File dir : dirs) {
+            if (!dir.isDirectory()) {
+                continue;
+            }
+            File manifest = new File(dir, WORLD_MANIFEST_FILE);
+            if (!manifest.isFile()) {
+                // Incomplete snapshot left by a mid-backup crash; skip safely.
+                continue;
+            }
+            try {
+                Properties props = new Properties();
+                InputStreamReader reader = new InputStreamReader(new FileInputStream(manifest), StandardCharsets.UTF_8);
+                try {
+                    props.load(reader);
+                } finally {
+                    reader.close();
+                }
+                String backupId = props.getProperty("backupId", dir.getName());
+                long timestamp = Long.parseLong(props.getProperty("timestamp", "0"));
+                String note = props.getProperty("note", "");
+                boolean autoBackup = Boolean.parseBoolean(props.getProperty("autoBackup", "false"));
+                long sizeBytes = Long.parseLong(props.getProperty("sizeBytes", "0"));
+                String changedRaw = props.getProperty("changedFiles", "");
+                List<String> covered = new ArrayList<String>();
+                if (!changedRaw.isEmpty()) {
+                    String[] parts = changedRaw.split(",");
+                    for (String p : parts) {
+                        if (!p.isEmpty()) {
+                            covered.add(p);
+                        }
+                    }
+                }
+                committed.add(new BackupMetadata(
+                        BackupMetadata.CURRENT_FORMAT_VERSION,
+                        backupId,
+                        timestamp,
+                        BackupMetadata.WHOLE_WORLD_DIM_ID,
+                        covered,
+                        note,
+                        autoBackup,
+                        sizeBytes,
+                        BackupScope.WHOLE_WORLD));
+            } catch (Exception ignored) {
+                // Corrupted manifest skipped.
+            }
+        }
+        return committed;
+    }
+
+    private static void writeWorldManifest(File metaDir, Properties props) throws IOException {
+        File tmp = new File(metaDir, WORLD_MANIFEST_FILE + ".tmp");
+        File manifest = new File(metaDir, WORLD_MANIFEST_FILE);
+        OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8);
+        try {
+            props.store(writer, "Easy Rollback whole-world snapshot manifest");
+        } finally {
+            writer.close();
+        }
+        Files.move(tmp.toPath(), manifest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static void deleteRecursively(File target) throws IOException {
+        if (target == null || !target.exists()) {
+            return;
+        }
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        Files.deleteIfExists(target.toPath());
+    }
+
+    private static String joinComma(List<String> items) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+}

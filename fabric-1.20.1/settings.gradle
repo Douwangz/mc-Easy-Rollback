@@ -1,0 +1,21 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = 'Aliyun Gradle Plugin'
+            url = 'https://maven.aliyun.com/repository/gradle-plugin'
+        }
+        maven {
+            name = 'Aliyun Public'
+            url = 'https://maven.aliyun.com/repository/public'
+        }
+        maven {
+            name = 'Fabric Maven'
+            url = 'https://maven.fabricmc.net/'
+        }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'easyrollback-fabric-1.20.1'
+includeBuild '../core'

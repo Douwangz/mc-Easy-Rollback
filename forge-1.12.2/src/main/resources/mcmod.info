@@ -1,0 +1,16 @@
+[
+{
+  "modid": "easyrollback",
+  "name": "Easy Rollback",
+  "description": "In-game pause menu world backup, auto-backup, and hot rollback manager for Minecraft 1.12.2 Forge.",
+  "version": "0.1.0",
+  "mcversion": "1.12.2",
+  "url": "",
+  "updateUrl": "",
+  "authorList": ["EasyRollback"],
+  "credits": "",
+  "logoFile": "",
+  "screenshots": [],
+  "dependencies": []
+}
+]

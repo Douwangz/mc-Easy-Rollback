@@ -1,0 +1,68 @@
+name: Build All Versions
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '8'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build forge-1.7.10
+        run: ./gradlew :forge-1.7.10:build --no-daemon
+
+      - name: Build forge-1.12.2
+        working-directory: forge-1.12.2
+        run: ../gradlew build --no-daemon
+
+      - name: Build forge-1.16.5
+        working-directory: forge-1.16.5
+        run: ../gradlew build --no-daemon
+
+      - name: Build forge-1.20.1
+        working-directory: forge-1.20.1
+        run: ../gradlew build --no-daemon
+
+      - name: Build fabric-1.20.1
+        working-directory: fabric-1.20.1
+        run: ../gradlew build --no-daemon
+
+      - name: Collect build artifacts
+        run: |
+          mkdir -p dist
+          cp forge-1.7.10/build/libs/easyrollback-1.7.10-0.1.0.jar dist/easyrollback-forge-1.7.10-0.1.0.jar
+          cp forge-1.12.2/build/libs/easyrollback-forge-1.12.2-0.1.0.jar dist/
+          cp forge-1.16.5/build/libs/easyrollback-forge-1.16.5-0.1.0.jar dist/
+          cp forge-1.20.1/build/libs/easyrollback-forge-1.20.1-0.1.0.jar dist/
+          cp fabric-1.20.1/build/libs/easyrollback-fabric-1.20.1-0.1.0.jar dist/
+          sha256sum dist/*.jar > dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: easyrollback-jars
+          path: dist/*

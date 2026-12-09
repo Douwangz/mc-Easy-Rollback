@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "easyrollback",
+    "name": "Easy Rollback",
+    "description": "In-game GUI-driven world backup and rollback manager for Minecraft 1.7.10 Forge.",
+    "version": "0.1.0",
+    "mcversion": "1.7.10",
+    "url": "",
+    "updateUrl": "",
+    "authorList": ["EasyRollback"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]

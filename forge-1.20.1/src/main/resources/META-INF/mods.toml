@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="easyrollback"
+version="0.1.0"
+displayName="Easy Rollback"
+description='''
+In-game pause menu world backup, auto-backup, and hot rollback manager for Minecraft 1.20.1 Forge.
+'''
+
+[[dependencies.easyrollback]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47.1,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.easyrollback]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="BOTH"
