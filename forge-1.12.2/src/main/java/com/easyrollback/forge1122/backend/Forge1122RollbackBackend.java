@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.DimensionManager;
 
@@ -353,6 +354,7 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
         try {
             WorldServer[] worlds = DimensionManager.getWorlds();
             Map<Integer, File> dimRegionDirs = new LinkedHashMap<Integer, File>();
+            Map<Integer, List<int[]>> forcedByDim = new LinkedHashMap<Integer, List<int[]>>();
             if (worlds != null) {
                 for (WorldServer w : worlds) {
                     if (w == null || w.getSaveHandler() == null) {
@@ -366,6 +368,13 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
                     if (regionDir != null && regionDir.isDirectory()) {
                         Forge1122WorldStorageHelper.flushWorldToDisk(w);
                         dimRegionDirs.put(Integer.valueOf(dimId), regionDir);
+                        List<int[]> forcedList = new ArrayList<int[]>();
+                        for (ChunkPos pos : w.getPersistentChunks().keySet()) {
+                            forcedList.add(new int[] {pos.x, pos.z});
+                        }
+                        if (!forcedList.isEmpty()) {
+                            forcedByDim.put(Integer.valueOf(dimId), forcedList);
+                        }
                     }
                 }
             }
@@ -385,6 +394,9 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
 
             Forge1122PlayerStateManager.captureOnlinePlayers(
                     wholeWorldEngine.getOnlinePlayersDir(backupRoot, metadata.getBackupId()));
+            wholeWorldEngine.writeForcedChunks(
+                    wholeWorldEngine.getMetaSnapshotDir(backupRoot, metadata.getBackupId()),
+                    forcedByDim);
 
             indexData.addBackup(metadata);
             indexManager.addBackup(metadata);
@@ -490,7 +502,11 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
                     continue;
                 }
                 RollbackResult res = hotRollbackEngine.rollbackDimension(
-                        world, wholeWorldRoot, targetDim, request.getBackupId());
+                        world,
+                        wholeWorldRoot,
+                        targetDim,
+                        request.getBackupId(),
+                        wholeWorldEngine.readForcedChunks(metaSnapshotDir, targetDim));
                 if (!res.isSuccess()) {
                     return res;
                 }

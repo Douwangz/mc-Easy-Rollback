@@ -28,6 +28,7 @@ public final class WholeWorldBackupEngine {
     private static final String WHOLE_WORLD_DIR = "whole_world";
     private static final String META_DIR = "meta";
     private static final String WORLD_MANIFEST_FILE = "world_manifest.properties";
+    private static final String FORCED_CHUNKS_FILE = "forced_chunks.properties";
 
     private final McaDiffDetector diffDetector = new McaDiffDetector();
     private final BackupArchiveLayout archiveLayout = new BackupArchiveLayout();
@@ -50,6 +51,94 @@ public final class WholeWorldBackupEngine {
 
     public File getArchivedLevelDat(File backupRoot, String backupId) {
         return new File(getMetaSnapshotDir(backupRoot, backupId), "level.dat");
+    }
+
+    /**
+     * Persists force-loaded / chunk-loader-pinned chunk coordinates per dimension so that
+     * remote power plants or chunk-loaded automation bases that unloaded prior to rollback
+     * are automatically woken back up after MCA restoration.
+     */
+    public void writeForcedChunks(File metaSnapshotDir, Map<Integer, List<int[]>> forcedChunksByDim) {
+        if (metaSnapshotDir == null || forcedChunksByDim == null || forcedChunksByDim.isEmpty()) {
+            return;
+        }
+        if (!metaSnapshotDir.exists() && !metaSnapshotDir.mkdirs()) {
+            return;
+        }
+        Properties props = new Properties();
+        for (Map.Entry<Integer, List<int[]>> entry : forcedChunksByDim.entrySet()) {
+            List<int[]> coords = entry.getValue();
+            if (coords == null || coords.isEmpty()) {
+                continue;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < coords.size(); i++) {
+                int[] pair = coords.get(i);
+                if (pair == null || pair.length < 2) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(',');
+                }
+                sb.append(pair[0]).append(':').append(pair[1]);
+            }
+            if (sb.length() > 0) {
+                props.setProperty("dim." + entry.getKey().intValue(), sb.toString());
+            }
+        }
+        if (props.isEmpty()) {
+            return;
+        }
+        File out = new File(metaSnapshotDir, FORCED_CHUNKS_FILE);
+        try {
+            OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(out), StandardCharsets.UTF_8);
+            try {
+                props.store(writer, "Easy Rollback force-loaded chunks snapshot");
+            } finally {
+                writer.close();
+            }
+        } catch (IOException ignored) {
+            // Non-fatal optional hint file.
+        }
+    }
+
+    public List<int[]> readForcedChunks(File metaSnapshotDir, int dimId) {
+        List<int[]> result = new ArrayList<int[]>();
+        if (metaSnapshotDir == null) {
+            return result;
+        }
+        File file = new File(metaSnapshotDir, FORCED_CHUNKS_FILE);
+        if (!file.isFile()) {
+            return result;
+        }
+        Properties props = new Properties();
+        try {
+            InputStreamReader reader = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8);
+            try {
+                props.load(reader);
+            } finally {
+                reader.close();
+            }
+        } catch (IOException e) {
+            return result;
+        }
+        String raw = props.getProperty("dim." + dimId, "");
+        if (raw == null || raw.trim().isEmpty()) {
+            return result;
+        }
+        String[] parts = raw.split(",");
+        for (String part : parts) {
+            int sep = part.indexOf(':');
+            if (sep > 0 && sep < part.length() - 1) {
+                try {
+                    int cx = Integer.parseInt(part.substring(0, sep).trim());
+                    int cz = Integer.parseInt(part.substring(sep + 1).trim());
+                    result.add(new int[] {cx, cz});
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return result;
     }
 
     public void restoreOfflinePlayerData(File backupRoot, String backupId, File worldRootDir) throws IOException {

@@ -2,6 +2,17 @@
 
 All notable changes to **Easy Rollback** will be documented in this file.
 
+## [0.1.1] - 2026-12-10
+
+### Fixed
+- **AE2 & Multi-Mod Power/Network Grid Hot Rollback**:
+  - Refactored all 5 hot-rollback engines (`Forge 1.7.10`, `1.12.2`, `1.16.5`, `1.20.1`, and `Fabric 1.20.1`) to a **Three-Phase Atomic Commit** (`Unload All` -> `Write All Blocks/Lighting/ForgeCaps` -> `Register All TileEntities/Entities/TileTicks + ChunkEvent.Load`), preventing cross-chunk ME cable/power networks from disconnecting or colliding with stale `TileEntity` instances at the same coordinates.
+  - Fixed `1.20.1` (`Forge` & `Fabric`) `BlockEntity` registration during hot rollback by using `LevelChunk.addAndRegisterBlockEntity` instead of `setBlockEntity`, restoring `BlockEntityTicker`s, `GameEventListener`s, and `BlockEntity.onLoad()` hooks required by AE2, Mekanism, Create, Thermal, Powah, etc.
+  - Expanded `1.16.5` and `1.20.1` loaded-chunk scanning across all `ChunkHolder` maps (`updatingChunkMap`, `visibleChunkMap`, `pendingUnloads`) to include non-ticking `FULL` border chunks between simulation distance and render distance.
+  - Added `T+0`, `T+2`, and `T+10` post-rollback neighbor block handshakes and client `BlockEntity` re-sync passes so external energy cables and AE2 `TickHandler.onReady()` grid nodes connect reliably and refresh client channel/power indicators.
+  - Fixed `1.12.2` (`removeEntityDangerously`) and `1.16.5` (`despawn`) entity cleanup to immediately free `entitiesByUuid` without death drops so same-UUID archived entities (villagers, item frames, Immersive Engineering wires, contraptions) respawn cleanly on the same tick.
+  - Added force-loaded chunk snapshot persistence (`forced_chunks.properties`) to wake remote chunk-loaded power plants after `.mca` restoration.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.easyrollback'
-version = '0.1.0'
+version = '0.1.1'
 archivesBaseName = 'easyrollback-forge-1.12.2'
 
 java {
@@ -35,13 +35,13 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.easyrollback:core:0.1.0'
+    implementation 'com.easyrollback:core:0.1.1'
 }
 
 tasks.named('jar') {
     dependsOn gradle.includedBuild('core').task(':jar')
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     from {
-        zipTree(file('../core/build/libs/core-0.1.0.jar'))
+        zipTree(file('../core/build/libs/core-0.1.1.jar'))
     }
 }

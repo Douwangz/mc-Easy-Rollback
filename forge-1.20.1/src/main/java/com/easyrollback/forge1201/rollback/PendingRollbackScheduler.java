@@ -9,6 +9,9 @@ import com.easyrollback.forge1201.config.EasyRollbackConfig;
 import com.easyrollback.forge1201.network.NetworkHandler;
 import com.easyrollback.forge1201.network.packet.S2CRollbackResultPacket;
 import com.easyrollback.forge1201.util.ServerChatHelper;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -29,9 +32,27 @@ public final class PendingRollbackScheduler {
         }
     }
 
+    private static final class FollowUpTask {
+        int ticksRemaining;
+        final Runnable action;
+
+        FollowUpTask(int ticksRemaining, Runnable action) {
+            this.ticksRemaining = ticksRemaining;
+            this.action = action;
+        }
+    }
+
     private PendingTask pendingTask = null;
+    private final List<FollowUpTask> followUpTasks = new ArrayList<FollowUpTask>();
 
     private PendingRollbackScheduler() {
+    }
+
+    public synchronized void scheduleFollowUp(int delayTicks, Runnable action) {
+        if (action == null) {
+            return;
+        }
+        followUpTasks.add(new FollowUpTask(Math.max(1, delayTicks), action));
     }
 
     public synchronized RollbackResult scheduleRollback(ServerPlayer requester, RollbackRequest request) {
@@ -71,14 +92,38 @@ public final class PendingRollbackScheduler {
         }
 
         PendingTask readyTask = null;
+        List<Runnable> readyFollowUps = null;
         synchronized (this) {
-            if (pendingTask == null) {
-                return;
+            if (pendingTask != null) {
+                pendingTask.ticksRemaining--;
+                if (pendingTask.ticksRemaining <= 0) {
+                    readyTask = pendingTask;
+                    pendingTask = null;
+                }
             }
-            pendingTask.ticksRemaining--;
-            if (pendingTask.ticksRemaining <= 0) {
-                readyTask = pendingTask;
-                pendingTask = null;
+            if (!followUpTasks.isEmpty()) {
+                Iterator<FollowUpTask> it = followUpTasks.iterator();
+                while (it.hasNext()) {
+                    FollowUpTask ft = it.next();
+                    ft.ticksRemaining--;
+                    if (ft.ticksRemaining <= 0) {
+                        if (readyFollowUps == null) {
+                            readyFollowUps = new ArrayList<Runnable>();
+                        }
+                        readyFollowUps.add(ft.action);
+                        it.remove();
+                    }
+                }
+            }
+        }
+
+        if (readyFollowUps != null) {
+            for (Runnable action : readyFollowUps) {
+                try {
+                    action.run();
+                } catch (Throwable t) {
+                    EasyRollbackMod.LOGGER.warn("Post-rollback follow-up task threw an exception", t);
+                }
             }
         }
 

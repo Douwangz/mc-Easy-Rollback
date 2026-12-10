@@ -24,13 +24,13 @@ import org.apache.logging.log4j.Logger;
         modid = EasyRollbackMod.MODID,
         name = EasyRollbackMod.NAME,
         version = EasyRollbackMod.VERSION,
-        acceptableRemoteVersions = "0.1.0"
+        acceptableRemoteVersions = "0.1.1"
 )
 public class EasyRollbackMod {
 
     public static final String MODID = "easyrollback";
     public static final String NAME = "Easy Rollback";
-    public static final String VERSION = "0.1.0";
+    public static final String VERSION = "0.1.1";
 
     public static final Logger LOGGER = LogManager.getLogger(MODID);
 

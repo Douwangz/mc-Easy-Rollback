@@ -19,10 +19,13 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
@@ -30,6 +33,7 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
@@ -43,19 +47,24 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ImposterProtoChunk;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.ticks.TickPriority;
 
 /**
- * Fabric 1.20.1 hot-rollback engine.
+ * Fabric 1.20.1 hot-rollback engine (Three-Phase Atomic Grid-Safe Edition).
  *
- * <p><strong>Compatibility Disclaimer:</strong> Assumes single-threaded main server tick
- * execution. Multithreaded / async chunk-loading mods (such as C2ME) may conflict with
- * region handle release and live chunk replacement.
+ * <p>Covers all loaded {@link LevelChunk}s (including non-ticking {@code FULL} border chunks),
+ * registers restored {@link BlockEntity}s via {@link LevelChunk#addAndRegisterBlockEntity}
+ * so {@code BlockEntityTicker}s and Fabric lifecycle hooks fire cleanly, fires
+ * {@link ServerChunkEvents#CHUNK_UNLOAD}/{@link ServerChunkEvents#CHUNK_LOAD}, and performs
+ * T+0 / T+2 / T+10 neighbor handshakes for AE2, Modern Industrialization, TechReborn, Create, etc.
  */
 public final class Fabric1201HotRollbackEngine {
 
@@ -64,6 +73,24 @@ public final class Fabric1201HotRollbackEngine {
             BlockState.CODEC,
             PalettedContainer.Strategy.SECTION_STATES,
             Blocks.AIR.defaultBlockState());
+
+    private static final class ChunkSnapshotEntry {
+        final LevelChunk liveChunk;
+        final CompoundTag chunkRoot;
+        final CompoundTag entityChunkTag;
+        final boolean restoreEntities;
+
+        ChunkSnapshotEntry(
+                LevelChunk liveChunk,
+                CompoundTag chunkRoot,
+                CompoundTag entityChunkTag,
+                boolean restoreEntities) {
+            this.liveChunk = liveChunk;
+            this.chunkRoot = chunkRoot;
+            this.entityChunkTag = entityChunkTag;
+            this.restoreEntities = restoreEntities;
+        }
+    }
 
     private final McaBackupEngine backupEngine;
 
@@ -77,6 +104,16 @@ public final class Fabric1201HotRollbackEngine {
             File extraDimDir,
             int archiveDimId,
             String backupId) {
+        return rollbackDimension(level, archiveRoot, extraDimDir, archiveDimId, backupId, null);
+    }
+
+    public RollbackResult rollbackDimension(
+            ServerLevel level,
+            File archiveRoot,
+            File extraDimDir,
+            int archiveDimId,
+            String backupId,
+            List<int[]> forcedChunkHints) {
         if (level == null || level.getChunkSource() == null) {
             return RollbackResult.fail(LangText.of("easyrollback.err.dim_not_loaded"));
         }
@@ -109,6 +146,7 @@ public final class Fabric1201HotRollbackEngine {
             Fabric1201WorldStorageHelper.copyMcaFolder(archivedEntitiesDir, Fabric1201WorldStorageHelper.getDimensionEntitiesDir(level));
             Fabric1201WorldStorageHelper.copyMcaFolder(archivedPoiDir, Fabric1201WorldStorageHelper.getDimensionPoiDir(level));
 
+            List<ChunkSnapshotEntry> batch = new ArrayList<ChunkSnapshotEntry>(targetCoords.size());
             Map<File, RegionFile> openSnapshots = new HashMap<File, RegionFile>();
             try {
                 for (ChunkPos coord : targetCoords) {
@@ -131,15 +169,34 @@ public final class Fabric1201HotRollbackEngine {
                                 entityTag = readChunkNbt(getOrOpenRegion(openSnapshots, entMca), coord);
                             }
                         }
-                        applyChunkNbtToLive(level, liveChunk, chunkTag, entityTag, true);
-                        modifiedChunks.add(liveChunk);
+                        batch.add(new ChunkSnapshotEntry(liveChunk, chunkTag, entityTag, true));
                     }
                 }
             } finally {
                 closeAll(openSnapshots.values());
             }
 
+            List<BlockPos> restoredBePositions = applyBatchThreePhase(level, batch, modifiedChunks, false);
+
+            if (forcedChunkHints != null && !forcedChunkHints.isEmpty()) {
+                for (int[] fc : forcedChunkHints) {
+                    if (fc != null && fc.length >= 2
+                            && level.getChunkSource().getChunkNow(fc[0], fc[1]) == null) {
+                        try {
+                            LevelChunk woken = level.getChunk(fc[0], fc[1]);
+                            if (woken != null) {
+                                restoredBePositions.addAll(woken.getBlockEntities().keySet());
+                            }
+                        } catch (Throwable t) {
+                            EasyRollbackFabricMod.LOGGER.warn("Failed to wake forced chunk " + fc[0] + "," + fc[1], t);
+                        }
+                    }
+                }
+            }
+
             syncModifiedChunksToPlayers(level, modifiedChunks);
+            schedulePostRollbackGridRefresh(level, restoredBePositions);
+
             return RollbackResult.ok(
                     LangText.of("easyrollback.ok.rollback_done",
                             Integer.valueOf(modifiedChunks.size()), Integer.valueOf(0)),
@@ -195,6 +252,7 @@ public final class Fabric1201HotRollbackEngine {
 
             File snapshotRegionDir = new File(partialSnapshotDir, "region");
             File snapshotEntitiesDir = new File(partialSnapshotDir, "entities");
+            List<ChunkSnapshotEntry> batch = new ArrayList<ChunkSnapshotEntry>(targetCoords.size());
             Map<File, RegionFile> openSnapshots = new HashMap<File, RegionFile>();
             try {
                 for (ChunkPos coord : targetCoords) {
@@ -212,17 +270,19 @@ public final class Fabric1201HotRollbackEngine {
                         if (entMca.isFile()) {
                             entityTag = readChunkNbt(getOrOpenRegion(openSnapshots, entMca), coord);
                         }
-                        applyChunkNbtToLive(level, liveChunk, chunkTag, entityTag, entityTag != null);
-                        modifiedChunks.add(liveChunk);
+                        batch.add(new ChunkSnapshotEntry(liveChunk, chunkTag, entityTag, entityTag != null));
                     }
                 }
             } finally {
                 closeAll(openSnapshots.values());
             }
 
+            List<BlockPos> restoredBePositions = applyBatchThreePhase(level, batch, modifiedChunks, true);
+
             Fabric1201WorldStorageHelper.flushWorldToDisk(level);
             Fabric1201WorldStorageHelper.releaseRegionFileLocks(level);
             syncModifiedChunksToPlayers(level, modifiedChunks);
+            schedulePostRollbackGridRefresh(level, restoredBePositions);
 
             return RollbackResult.ok(
                     LangText.of("easyrollback.ok.partial_rollback_done",
@@ -237,6 +297,239 @@ public final class Fabric1201HotRollbackEngine {
             }
             ChunkFreezeGuard.INSTANCE.unfreezeDimension(dimId);
         }
+    }
+
+    private static List<BlockPos> applyBatchThreePhase(
+            ServerLevel level,
+            List<ChunkSnapshotEntry> batch,
+            List<LevelChunk> outModifiedChunks,
+            boolean notifyChunkBorders) {
+        List<BlockPos> notifyPositions = new ArrayList<BlockPos>();
+        if (batch.isEmpty()) {
+            return notifyPositions;
+        }
+
+        // ==================== PHASE 1: GLOBAL CLEAN UNLOAD ====================
+        for (ChunkSnapshotEntry entry : batch) {
+            LevelChunk liveChunk = entry.liveChunk;
+            try {
+                ServerChunkEvents.CHUNK_UNLOAD.invoker().onChunkUnload(level, liveChunk);
+            } catch (Throwable t) {
+                EasyRollbackFabricMod.LOGGER.warn("Mod CHUNK_UNLOAD listener threw during hot rollback", t);
+            }
+
+            List<BlockPos> oldTePositions = new ArrayList<BlockPos>(liveChunk.getBlockEntities().keySet());
+            for (BlockPos pos : oldTePositions) {
+                liveChunk.removeBlockEntity(pos);
+            }
+
+            if (entry.restoreEntities) {
+                ChunkPos cPos = liveChunk.getPos();
+                AABB box = new AABB(
+                        cPos.getMinBlockX(), level.getMinBuildHeight(), cPos.getMinBlockZ(),
+                        cPos.getMaxBlockX() + 1.0, level.getMaxBuildHeight(), cPos.getMaxBlockZ() + 1.0);
+                for (Entity oldEnt : level.getEntities((Entity) null, box, e -> !(e instanceof Player))) {
+                    if (oldEnt.isVehicle()) {
+                        oldEnt.ejectPassengers();
+                    }
+                    if (oldEnt.isPassenger()) {
+                        oldEnt.stopRiding();
+                    }
+                    oldEnt.discard();
+                }
+            }
+        }
+
+        // ==================== PHASE 2: GLOBAL BLOCK SECTIONS & HEIGHTMAPS ====================
+        int minSectionY = level.getMinSection();
+        for (ChunkSnapshotEntry entry : batch) {
+            LevelChunk liveChunk = entry.liveChunk;
+            CompoundTag chunkRoot = entry.chunkRoot;
+
+            LevelChunkSection[] sections = liveChunk.getSections();
+            for (int i = 0; i < sections.length; i++) {
+                PalettedContainer<BlockState> emptyStates = new PalettedContainer<BlockState>(
+                        Block.BLOCK_STATE_REGISTRY,
+                        Blocks.AIR.defaultBlockState(),
+                        PalettedContainer.Strategy.SECTION_STATES);
+                sections[i] = new LevelChunkSection(emptyStates, sections[i].getBiomes());
+            }
+            ListTag sectionList = chunkRoot.getList("sections", Tag.TAG_COMPOUND);
+            for (int i = 0; i < sectionList.size(); i++) {
+                CompoundTag secTag = sectionList.getCompound(i);
+                int secY = secTag.getByte("Y");
+                int idx = secY - minSectionY;
+                if (idx >= 0 && idx < sections.length && secTag.contains("block_states", Tag.TAG_COMPOUND)) {
+                    LevelChunkSection existing = sections[idx];
+                    PalettedContainer<BlockState> decoded = BLOCK_STATE_CODEC
+                            .parse(NbtOps.INSTANCE, secTag.getCompound("block_states"))
+                            .resultOrPartial(err -> EasyRollbackFabricMod.LOGGER.warn("BlockState section decode warn: {}", err))
+                            .orElse(null);
+                    if (decoded != null) {
+                        LevelChunkSection replacement = new LevelChunkSection(decoded, existing.getBiomes());
+                        replacement.recalcBlockCounts();
+                        sections[idx] = replacement;
+                    }
+                }
+            }
+
+            Heightmap.primeHeightmaps(liveChunk, EnumSet.of(
+                    Heightmap.Types.MOTION_BLOCKING,
+                    Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                    Heightmap.Types.OCEAN_FLOOR,
+                    Heightmap.Types.WORLD_SURFACE));
+        }
+
+        // ==================== PHASE 3: GLOBAL BE, ENTITY, TICKS & LOAD ====================
+        List<BlockPos> redstonePositions = new ArrayList<BlockPos>();
+        for (ChunkSnapshotEntry entry : batch) {
+            LevelChunk liveChunk = entry.liveChunk;
+            CompoundTag chunkRoot = entry.chunkRoot;
+
+            // 3a. Restore BlockEntities via addAndRegisterBlockEntity (restores Ticker + GameEventListener + Fabric Load!)
+            ListTag beList = chunkRoot.getList("block_entities", Tag.TAG_COMPOUND);
+            for (int i = 0; i < beList.size(); i++) {
+                CompoundTag beTag = beList.getCompound(i);
+                try {
+                    BlockPos pos = new BlockPos(beTag.getInt("x"), beTag.getInt("y"), beTag.getInt("z"));
+                    BlockEntity be = BlockEntity.loadStatic(pos, liveChunk.getBlockState(pos), beTag);
+                    if (be != null) {
+                        liveChunk.addAndRegisterBlockEntity(be);
+                        notifyPositions.add(pos.immutable());
+                    }
+                } catch (Throwable t) {
+                    EasyRollbackFabricMod.LOGGER.warn("Failed to restore 1.20.1 BlockEntity", t);
+                }
+            }
+
+            // 3b. Restore non-player Entities
+            if (entry.restoreEntities
+                    && entry.entityChunkTag != null
+                    && entry.entityChunkTag.contains("Entities", Tag.TAG_LIST)) {
+                ListTag entList = entry.entityChunkTag.getList("Entities", Tag.TAG_COMPOUND);
+                EntityType.loadEntitiesRecursive(entList, level).forEach(ent -> {
+                    if (!(ent instanceof Player)) {
+                        level.addFreshEntity(ent);
+                    }
+                });
+            }
+
+            // 3c. Restore scheduled block ticks
+            if (chunkRoot.contains("block_ticks", Tag.TAG_LIST)) {
+                ListTag tickList = chunkRoot.getList("block_ticks", Tag.TAG_COMPOUND);
+                for (int i = 0; i < tickList.size(); i++) {
+                    CompoundTag tickTag = tickList.getCompound(i);
+                    ResourceLocation rl = ResourceLocation.tryParse(tickTag.getString("i"));
+                    if (rl != null) {
+                        BuiltInRegistries.BLOCK.getOptional(rl).ifPresent(block -> {
+                            BlockPos pos = new BlockPos(tickTag.getInt("x"), tickTag.getInt("y"), tickTag.getInt("z"));
+                            level.scheduleTick(pos, block, tickTag.getInt("t"), TickPriority.byValue(tickTag.getInt("p")));
+                        });
+                    }
+                }
+            }
+
+            collectPowerAndBorderPositions(level, liveChunk, redstonePositions, notifyChunkBorders);
+            liveChunk.setUnsaved(true);
+            outModifiedChunks.add(liveChunk);
+        }
+
+        for (LevelChunk liveChunk : outModifiedChunks) {
+            try {
+                ServerChunkEvents.CHUNK_LOAD.invoker().onChunkLoad(level, liveChunk);
+            } catch (Throwable t) {
+                EasyRollbackFabricMod.LOGGER.warn("Mod CHUNK_LOAD listener threw during hot rollback", t);
+            }
+        }
+
+        // ==================== PHASE 4: IMMEDIATE NEIGHBOR REFRESH ====================
+        fireNeighborUpdates(level, notifyPositions);
+        fireNeighborUpdates(level, redstonePositions);
+
+        return notifyPositions;
+    }
+
+    private static void collectPowerAndBorderPositions(
+            ServerLevel level,
+            LevelChunk chunk,
+            List<BlockPos> outPositions,
+            boolean includePerimeter) {
+        int baseX = chunk.getPos().getMinBlockX();
+        int baseZ = chunk.getPos().getMinBlockZ();
+        int minSectionY = level.getMinSection();
+        LevelChunkSection[] sections = chunk.getSections();
+        for (int s = 0; s < sections.length; s++) {
+            LevelChunkSection sec = sections[s];
+            if (sec == null || sec.hasOnlyAir()) {
+                continue;
+            }
+            int baseY = (minSectionY + s) << 4;
+            for (int ly = 0; ly < 16; ly++) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        BlockState state = sec.getBlockState(lx, ly, lz);
+                        boolean isBorder = includePerimeter && (lx == 0 || lx == 15 || lz == 0 || lz == 15);
+                        if (state.isSignalSource() || (isBorder && state.hasBlockEntity())) {
+                            outPositions.add(new BlockPos(baseX + lx, baseY + ly, baseZ + lz));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void fireNeighborUpdates(ServerLevel level, List<BlockPos> positions) {
+        for (int i = 0; i < positions.size(); i++) {
+            BlockPos pos = positions.get(i);
+            try {
+                if (level.isLoaded(pos)) {
+                    Block block = level.getBlockState(pos).getBlock();
+                    level.updateNeighborsAt(pos, block);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void schedulePostRollbackGridRefresh(final ServerLevel level, final List<BlockPos> bePositions) {
+        if (bePositions == null || bePositions.isEmpty()) {
+            return;
+        }
+        final List<BlockPos> snapshotPositions = new ArrayList<BlockPos>(bePositions);
+
+        PendingRollbackScheduler.INSTANCE.scheduleFollowUp(2, () -> {
+            fireNeighborUpdates(level, snapshotPositions);
+            for (int i = 0; i < snapshotPositions.size(); i++) {
+                BlockPos pos = snapshotPositions.get(i);
+                if (level.isLoaded(pos)) {
+                    BlockState state = level.getBlockState(pos);
+                    level.sendBlockUpdated(pos, state, state, 3);
+                }
+            }
+        });
+
+        PendingRollbackScheduler.INSTANCE.scheduleFollowUp(10, () -> {
+            for (int i = 0; i < snapshotPositions.size(); i++) {
+                BlockPos pos = snapshotPositions.get(i);
+                if (!level.isLoaded(pos)) {
+                    continue;
+                }
+                BlockState state = level.getBlockState(pos);
+                level.sendBlockUpdated(pos, state, state, 3);
+                BlockEntity be = level.getBlockEntity(pos);
+                if (be != null) {
+                    try {
+                        Packet<?> pkt = be.getUpdatePacket();
+                        if (pkt != null) {
+                            ChunkPos cp = new ChunkPos(pos);
+                            level.getChunkSource().chunkMap.getPlayers(cp, false)
+                                    .forEach(player -> player.connection.send(pkt));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
     }
 
     private static RegionFile getOrOpenRegion(Map<File, RegionFile> cache, File file) throws IOException {
@@ -271,7 +564,7 @@ public final class Fabric1201HotRollbackEngine {
 
     @SuppressWarnings({"rawtypes"})
     private static List<ChunkPos> collectLoadedCoords(ServerLevel level) {
-        List<ChunkPos> coords = new ArrayList<ChunkPos>();
+        Set<ChunkPos> unique = new LinkedHashSet<ChunkPos>();
         ChunkMap chunkMap = level.getChunkSource().chunkMap;
         try {
             for (Field f : ChunkMap.class.getDeclaredFields()) {
@@ -281,14 +574,18 @@ public final class Fabric1201HotRollbackEngine {
                     if (map != null) {
                         for (Object val : map.values()) {
                             if (val instanceof ChunkHolder) {
-                                LevelChunk c = ((ChunkHolder) val).getTickingChunk();
+                                ChunkHolder holder = (ChunkHolder) val;
+                                LevelChunk c = holder.getFullChunk();
+                                if (c == null) {
+                                    ChunkAccess last = holder.getLastAvailable();
+                                    if (last instanceof LevelChunk && !(last instanceof ImposterProtoChunk)) {
+                                        c = (LevelChunk) last;
+                                    }
+                                }
                                 if (c != null) {
-                                    coords.add(c.getPos());
+                                    unique.add(c.getPos());
                                 }
                             }
-                        }
-                        if (!coords.isEmpty()) {
-                            return coords;
                         }
                     }
                 }
@@ -296,92 +593,18 @@ public final class Fabric1201HotRollbackEngine {
         } catch (Throwable t) {
             EasyRollbackFabricMod.LOGGER.warn("Fallback loaded-chunk scan via players", t);
         }
-        Set<ChunkPos> unique = new HashSet<ChunkPos>();
         for (ServerPlayer p : level.players()) {
             int cx = Mth.floor(p.getX()) >> 4;
             int cz = Mth.floor(p.getZ()) >> 4;
-            for (int dx = -8; dx <= 8; dx++) {
-                for (int dz = -8; dz <= 8; dz++) {
+            for (int dx = -16; dx <= 16; dx++) {
+                for (int dz = -16; dz <= 16; dz++) {
                     if (level.getChunkSource().getChunkNow(cx + dx, cz + dz) != null) {
                         unique.add(new ChunkPos(cx + dx, cz + dz));
                     }
                 }
             }
         }
-        coords.addAll(unique);
-        return coords;
-    }
-
-    private static void applyChunkNbtToLive(
-            ServerLevel level,
-            LevelChunk liveChunk,
-            CompoundTag chunkRoot,
-            CompoundTag entityChunkTag,
-            boolean restoreEntities) {
-        List<BlockPos> oldTePositions = new ArrayList<BlockPos>(liveChunk.getBlockEntities().keySet());
-        for (BlockPos pos : oldTePositions) {
-            liveChunk.removeBlockEntity(pos);
-        }
-
-        LevelChunkSection[] sections = liveChunk.getSections();
-        int minSectionY = level.getMinSection();
-        ListTag sectionList = chunkRoot.getList("sections", Tag.TAG_COMPOUND);
-        for (int i = 0; i < sectionList.size(); i++) {
-            CompoundTag secTag = sectionList.getCompound(i);
-            int secY = secTag.getByte("Y");
-            int idx = secY - minSectionY;
-            if (idx >= 0 && idx < sections.length && secTag.contains("block_states", Tag.TAG_COMPOUND)) {
-                LevelChunkSection existing = sections[idx];
-                PalettedContainer<BlockState> decoded = BLOCK_STATE_CODEC
-                        .parse(NbtOps.INSTANCE, secTag.getCompound("block_states"))
-                        .resultOrPartial(err -> EasyRollbackFabricMod.LOGGER.warn("BlockState section decode warn: {}", err))
-                        .orElse(null);
-                if (decoded != null) {
-                    LevelChunkSection replacement = new LevelChunkSection(decoded, existing.getBiomes());
-                    replacement.recalcBlockCounts();
-                    sections[idx] = replacement;
-                }
-            }
-        }
-
-        ListTag beList = chunkRoot.getList("block_entities", Tag.TAG_COMPOUND);
-        for (int i = 0; i < beList.size(); i++) {
-            CompoundTag beTag = beList.getCompound(i);
-            try {
-                BlockPos pos = new BlockPos(beTag.getInt("x"), beTag.getInt("y"), beTag.getInt("z"));
-                BlockEntity be = BlockEntity.loadStatic(pos, liveChunk.getBlockState(pos), beTag);
-                if (be != null) {
-                    liveChunk.setBlockEntity(be);
-                }
-            } catch (Throwable t) {
-                EasyRollbackFabricMod.LOGGER.warn("Failed to restore 1.20.1 BlockEntity", t);
-            }
-        }
-
-        if (restoreEntities) {
-            ChunkPos cPos = liveChunk.getPos();
-            AABB box = new AABB(
-                    cPos.getMinBlockX(), level.getMinBuildHeight(), cPos.getMinBlockZ(),
-                    cPos.getMaxBlockX() + 1.0, level.getMaxBuildHeight(), cPos.getMaxBlockZ() + 1.0);
-            for (Entity oldEnt : level.getEntities((Entity) null, box, e -> !(e instanceof Player))) {
-                oldEnt.discard();
-            }
-            if (entityChunkTag != null && entityChunkTag.contains("Entities", Tag.TAG_LIST)) {
-                ListTag entList = entityChunkTag.getList("Entities", Tag.TAG_COMPOUND);
-                EntityType.loadEntitiesRecursive(entList, level).forEach(ent -> {
-                    if (!(ent instanceof Player)) {
-                        level.addFreshEntity(ent);
-                    }
-                });
-            }
-        }
-
-        Heightmap.primeHeightmaps(liveChunk, EnumSet.of(
-                Heightmap.Types.MOTION_BLOCKING,
-                Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                Heightmap.Types.OCEAN_FLOOR,
-                Heightmap.Types.WORLD_SURFACE));
-        liveChunk.setUnsaved(true);
+        return new ArrayList<ChunkPos>(unique);
     }
 
     private static void syncModifiedChunksToPlayers(ServerLevel level, List<LevelChunk> modifiedChunks) {
