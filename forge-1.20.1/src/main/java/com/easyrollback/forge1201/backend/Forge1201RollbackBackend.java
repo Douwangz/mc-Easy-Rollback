@@ -18,6 +18,7 @@ import com.easyrollback.forge1201.config.EasyRollbackConfig;
 import com.easyrollback.forge1201.data.RollbackIndexData;
 import com.easyrollback.forge1201.rollback.Forge1201HotRollbackEngine;
 import com.easyrollback.forge1201.rollback.Forge1201PlayerStateManager;
+import com.easyrollback.forge1201.rollback.ModDataHotReloadBridge;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -381,6 +382,8 @@ public class Forge1201RollbackBackend implements IRollbackBackend {
                     ? note.trim()
                     : BackupMetadata.formatTimestamp(System.currentTimeMillis());
 
+            ModDataHotReloadBridge.flushBeforeBackup(server, overworld);
+
             BackupMetadata metadata = wholeWorldEngine.createWholeWorldBackup(
                     backupRoot, worldRootDir, dimRegionDirs, latestBackupId, effectiveNote, autoBackup);
 
@@ -519,6 +522,9 @@ public class Forge1201RollbackBackend implements IRollbackBackend {
 
         int restoredPlayers = Forge1201PlayerStateManager.restoreAllPlayersAndWorldMeta(
                 overworld, metaSnapshotDir, worldRootDir);
+
+        wholeWorldEngine.restoreWorldExtraState(metaSnapshotDir, worldRootDir);
+        ModDataHotReloadBridge.hotReloadAfterRollback(server, overworld, worldRootDir);
 
         return RollbackResult.ok(
                 LangText.of("easyrollback.ok.rollback_done", Integer.valueOf(totalChunks), Integer.valueOf(restoredPlayers)),

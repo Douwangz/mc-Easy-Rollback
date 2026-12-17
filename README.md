@@ -12,11 +12,11 @@
 
 | Minecraft 版本 | 加载器 | 最低 Java | 额外依赖 | 发布文件 |
 | --- | --- | --- | --- | --- |
-| **1.7.10** | Forge 10.13.4+ | Java 8 | 无 | `easyrollback-forge-1.7.10-0.1.1.jar` |
-| **1.12.2** | Forge 14.23.5+ | Java 8 | 无 | `easyrollback-forge-1.12.2-0.1.1.jar` |
-| **1.16.5** | Forge 36.2+ | Java 8+ | 无 | `easyrollback-forge-1.16.5-0.1.1.jar` |
-| **1.20.1** | Forge 47.1+ | Java 17 | 无 | `easyrollback-forge-1.20.1-0.1.1.jar` |
-| **1.20.1** | Fabric | Java 17 | Fabric API | `easyrollback-fabric-1.20.1-0.1.1.jar` |
+| **1.7.10** | Forge 10.13.4+ | Java 8 | 无 | `easyrollback-forge-1.7.10-0.1.2.jar` |
+| **1.12.2** | Forge 14.23.5+ | Java 8 | 无 | `easyrollback-forge-1.12.2-0.1.2.jar` |
+| **1.16.5** | Forge 36.2+ | Java 8+ | 无 | `easyrollback-forge-1.16.5-0.1.2.jar` |
+| **1.20.1** | Forge 47.1+ | Java 17 | 无 | `easyrollback-forge-1.20.1-0.1.2.jar` |
+| **1.20.1** | Fabric | Java 17 | Fabric API | `easyrollback-fabric-1.20.1-0.1.2.jar` |
 
 ---
 

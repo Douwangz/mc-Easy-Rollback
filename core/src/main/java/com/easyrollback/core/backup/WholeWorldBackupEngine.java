@@ -27,6 +27,7 @@ public final class WholeWorldBackupEngine {
 
     private static final String WHOLE_WORLD_DIR = "whole_world";
     private static final String META_DIR = "meta";
+    private static final String WORLD_EXTRA_DIR = "world_extra";
     private static final String WORLD_MANIFEST_FILE = "world_manifest.properties";
     private static final String FORCED_CHUNKS_FILE = "forced_chunks.properties";
 
@@ -51,6 +52,206 @@ public final class WholeWorldBackupEngine {
 
     public File getArchivedLevelDat(File backupRoot, String backupId) {
         return new File(getMetaSnapshotDir(backupRoot, backupId), "level.dat");
+    }
+
+    public File getWorldExtraDir(File metaSnapshotDir) {
+        return new File(metaSnapshotDir, WORLD_EXTRA_DIR);
+    }
+
+    /**
+     * Snapshots all world-scoped progression & third-party mod state directories under
+     * {@code <worldRootDir>/} (e.g. {@code ftbquests/}, {@code ftbteams/}, {@code ftbchunks/},
+     * {@code betterquesting/}, {@code HardcoreQuesting/}, {@code advancements/}, {@code stats/},
+     * {@code data/*.dat}, {@code enderstorage/}, {@code AE2/}, {@code computer/}) while
+     * excluding region/dimension/backup/config folders and Easy Rollback's own index/permission files.
+     */
+    public long snapshotWorldExtraState(File worldRootDir, File metaSnapshotDir) {
+        if (worldRootDir == null || !worldRootDir.isDirectory() || metaSnapshotDir == null) {
+            return 0L;
+        }
+        File extraDestRoot = getWorldExtraDir(metaSnapshotDir);
+        File[] children = worldRootDir.listFiles();
+        if (children == null) {
+            return 0L;
+        }
+        long copiedBytes = 0L;
+        for (File child : children) {
+            String name = child.getName();
+            if (!child.isDirectory() || isExcludedWorldRootFolder(name)) {
+                continue;
+            }
+            copiedBytes += copyDirectoryFiltered(child, new File(extraDestRoot, name), name);
+        }
+        return copiedBytes;
+    }
+
+    /**
+     * Restores archived world-scoped progression & mod state directories from
+     * {@code <metaSnapshotDir>/world_extra/} back onto {@code <worldRootDir>/}, removing
+     * post-backup extra files inside those mirrored folders while strictly protecting
+     * Easy Rollback's own {@code easyrollback_index.dat} and {@code easyrollback_permissions.dat}.
+     */
+    public int restoreWorldExtraState(File metaSnapshotDir, File worldRootDir) {
+        if (metaSnapshotDir == null || worldRootDir == null || !worldRootDir.isDirectory()) {
+            return 0;
+        }
+        File extraSrcRoot = getWorldExtraDir(metaSnapshotDir);
+        if (!extraSrcRoot.isDirectory()) {
+            return 0;
+        }
+        File[] archivedDirs = extraSrcRoot.listFiles();
+        if (archivedDirs == null) {
+            return 0;
+        }
+        int restoredFiles = 0;
+        for (File srcSubDir : archivedDirs) {
+            if (!srcSubDir.isDirectory()) {
+                continue;
+            }
+            String folderName = srcSubDir.getName();
+            if (isExcludedWorldRootFolder(folderName)) {
+                continue;
+            }
+            File targetSubDir = new File(worldRootDir, folderName);
+            pruneUnarchivedFiles(targetSubDir, srcSubDir, folderName);
+            restoredFiles += restoreDirectoryFiltered(srcSubDir, targetSubDir, folderName);
+        }
+        return restoredFiles;
+    }
+
+    private static boolean isExcludedWorldRootFolder(String name) {
+        if (name == null || name.isEmpty()) {
+            return true;
+        }
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("dim") && (lower.equals("dimensions") || lower.startsWith("dim-")
+                || (lower.length() > 3 && Character.isDigit(lower.charAt(3))))) {
+            return true;
+        }
+        return lower.equals("easyrollback_backups")
+                || lower.equals("region")
+                || lower.equals("entities")
+                || lower.equals("poi")
+                || lower.equals("playerdata")
+                || lower.equals("datapacks")
+                || lower.equals("serverconfig")
+                || lower.equals("backups")
+                || lower.equals("simplebackups")
+                || lower.equals("ftbbackups")
+                || lower.equals("worldedit")
+                || lower.equals("logs")
+                || lower.equals("crash-reports")
+                || lower.equals("tmp")
+                || lower.equals("cache");
+    }
+
+    private static boolean isProtectedOrTransientFile(String relativePath, String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return true;
+        }
+        String lowerName = fileName.toLowerCase(java.util.Locale.ROOT);
+        if (lowerName.equals("session.lock")
+                || lowerName.endsWith(".lock")
+                || lowerName.endsWith(".tmp")
+                || lowerName.endsWith(".bak")
+                || lowerName.equals("easyrollback_index.dat")
+                || lowerName.equals("easyrollback_permissions.dat")) {
+            return true;
+        }
+        if (relativePath != null) {
+            String lowerRel = relativePath.replace('\\', '/').toLowerCase(java.util.Locale.ROOT);
+            if (lowerRel.equals("data/easyrollback_index.dat")
+                    || lowerRel.equals("data/easyrollback_permissions.dat")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long copyDirectoryFiltered(File srcDir, File destDir, String relPrefix) {
+        File[] children = srcDir.listFiles();
+        if (children == null || children.length == 0) {
+            return 0L;
+        }
+        long bytes = 0L;
+        for (File child : children) {
+            String childName = child.getName();
+            String childRel = relPrefix + "/" + childName;
+            if (child.isDirectory()) {
+                bytes += copyDirectoryFiltered(child, new File(destDir, childName), childRel);
+            } else if (child.isFile() && !isProtectedOrTransientFile(childRel, childName)) {
+                try {
+                    if (!destDir.exists() && !destDir.mkdirs()) {
+                        continue;
+                    }
+                    File destFile = new File(destDir, childName);
+                    Files.copy(child.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    bytes += destFile.length();
+                } catch (IOException ignored) {
+                    // Skip unreadable/locked transient files without failing the backup.
+                }
+            }
+        }
+        return bytes;
+    }
+
+    private static void pruneUnarchivedFiles(File targetDir, File archivedDir, String relPrefix) {
+        if (targetDir == null || !targetDir.isDirectory()) {
+            return;
+        }
+        File[] existing = targetDir.listFiles();
+        if (existing == null) {
+            return;
+        }
+        for (File child : existing) {
+            String childName = child.getName();
+            String childRel = relPrefix + "/" + childName;
+            if (isProtectedOrTransientFile(childRel, childName)) {
+                continue;
+            }
+            File archivedMatch = new File(archivedDir, childName);
+            if (child.isDirectory()) {
+                if (!archivedMatch.isDirectory()) {
+                    try {
+                        deleteRecursively(child);
+                    } catch (IOException ignored) {
+                    }
+                } else {
+                    pruneUnarchivedFiles(child, archivedMatch, childRel);
+                }
+            } else if (child.isFile() && !archivedMatch.isFile()) {
+                child.delete();
+            }
+        }
+    }
+
+    private static int restoreDirectoryFiltered(File srcDir, File targetDir, String relPrefix) {
+        File[] children = srcDir.listFiles();
+        if (children == null) {
+            return 0;
+        }
+        int count = 0;
+        for (File child : children) {
+            String childName = child.getName();
+            String childRel = relPrefix + "/" + childName;
+            if (child.isDirectory()) {
+                count += restoreDirectoryFiltered(child, new File(targetDir, childName), childRel);
+            } else if (child.isFile() && !isProtectedOrTransientFile(childRel, childName)) {
+                try {
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        continue;
+                    }
+                    Files.copy(
+                            child.toPath(),
+                            new File(targetDir, childName).toPath(),
+                            StandardCopyOption.REPLACE_EXISTING);
+                    count++;
+                } catch (IOException ignored) {
+                    // Best-effort per-file restore so one locked handle never aborts rollback.
+                }
+            }
+        }
+        return count;
     }
 
     /**
@@ -260,6 +461,10 @@ public final class WholeWorldBackupEngine {
                     }
                 }
             }
+
+            // Snapshot world-scoped progression & third-party mod state (FTB Quests/Teams/Chunks,
+            // BetterQuesting, Advancements, Stats, data/*.dat excluding Easy Rollback's own files, etc.)
+            totalArchivedBytes += snapshotWorldExtraState(worldRootDir, metaSnapshotDir);
         }
 
         Properties worldProps = new Properties();

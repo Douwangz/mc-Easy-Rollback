@@ -12,8 +12,9 @@
 **/easyrollback_backups/
 **/easyrollback_thumbs/
 
-# Build output distribution folder
+# Build output distribution & local promo media folders
 dist/
+promo_video/
 
 # IDEs
 .idea/

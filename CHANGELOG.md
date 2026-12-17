@@ -2,6 +2,15 @@
 
 All notable changes to **Easy Rollback** will be documented in this file.
 
+## [0.1.2] - 2026-12-17
+
+### Fixed
+- **Quest Books, Advancements & Global Mod Progression True Hot Rollback**:
+  - Added generic world-scoped progression & mod-state snapshotting (`world_extra/`) in `WholeWorldBackupEngine` covering `ftbquests/`, `ftbteams/`, `ftbchunks/`, `betterquesting/`, `HardcoreQuesting/`, `advancements/`, `stats/`, `data/*.dat`, `enderstorage/`, `AE2/`, `computer/`, etc., while strictly excluding region/dimension/backup/config directories and protecting `data/easyrollback_index.dat` & `data/easyrollback_permissions.dat`.
+  - Added reflection-based `ModDataHotReloadBridge` across all 5 mod versions (`Forge 1.7.10`, `1.12.2`, `1.16.5`, `1.20.1`, `Fabric 1.20.1`) with zero hard dependencies:
+    - Flushes `FTB Quests` (`saveNow()`), `FTB Teams`, `Better Questing` (`saveDatabases()`), `HQM`, Vanilla `Advancements`/`Stats`, and `WorldSavedData`/`SavedData` before creating a whole-world backup.
+    - Hot-reloads restored quest progress and global world data in memory **after** `PlayerStateManager` finishes saving player NBT (preventing `playerList.saveAll()` from overwriting restored files), and pushes live client sync packets (`SyncQuestsMessage` + `SyncTeamDataMessage` for FTB Quests, `NetQuestSync` for Better Questing, and `PlayerAdvancements.reload` + `flushDirty` for Vanilla/modded advancements) so quest books reflect rolled-back progress immediately without restarting.
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed

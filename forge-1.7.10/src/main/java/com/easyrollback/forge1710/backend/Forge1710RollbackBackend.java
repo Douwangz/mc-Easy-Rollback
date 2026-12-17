@@ -17,11 +17,13 @@ import com.easyrollback.forge1710.config.EasyRollbackConfig;
 import com.easyrollback.forge1710.data.RollbackIndexData;
 import com.easyrollback.forge1710.rollback.Forge1710HotRollbackEngine;
 import com.easyrollback.forge1710.rollback.Forge1710PlayerStateManager;
+import com.easyrollback.forge1710.rollback.ModDataHotReloadBridge;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.WorldServer;
 import net.minecraftforge.common.DimensionManager;
@@ -411,6 +413,9 @@ public class Forge1710RollbackBackend implements IRollbackBackend {
                     ? note.trim()
                     : BackupMetadata.formatTimestamp(System.currentTimeMillis());
 
+            // Flush world-scoped mod progression (Better Questing, HQM, WorldSavedData) before snapshotting
+            ModDataHotReloadBridge.flushBeforeBackup(MinecraftServer.getServer(), overworld);
+
             BackupMetadata metadata = wholeWorldEngine.createWholeWorldBackup(
                     backupRoot,
                     worldRootDir,
@@ -555,6 +560,9 @@ public class Forge1710RollbackBackend implements IRollbackBackend {
                 overworld,
                 metaSnapshotDir,
                 worldRootDir);
+
+        wholeWorldEngine.restoreWorldExtraState(metaSnapshotDir, worldRootDir);
+        ModDataHotReloadBridge.hotReloadAfterRollback(MinecraftServer.getServer(), overworld, worldRootDir);
 
         return RollbackResult.ok(
                 LangText.of(
