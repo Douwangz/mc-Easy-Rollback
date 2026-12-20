@@ -1,6 +1,7 @@
 package com.easyrollback.forge1201.config;
 
 import com.easyrollback.core.config.AutoBackupConfig;
+import com.easyrollback.core.config.StorageAndOffsiteConfig;
 import com.easyrollback.forge1201.scheduler.AutoBackupScheduler;
 import java.util.Collections;
 import java.util.HashSet;
@@ -28,6 +29,24 @@ public final class EasyRollbackConfig {
     private static final ForgeConfigSpec.ConfigValue<List<? extends Integer>> BLACKLISTED_DIMENSIONS;
     private static final ForgeConfigSpec.BooleanValue INJECT_PAUSE_MENU_BUTTON;
     private static final ForgeConfigSpec.ConfigValue<String> OWNER_NAME;
+
+    private static final ForgeConfigSpec.BooleanValue COMPRESS_SNAPSHOTS;
+    private static final ForgeConfigSpec.IntValue COMPRESSION_LEVEL;
+    private static final ForgeConfigSpec.IntValue MIN_FREE_DISK_SPACE_MB;
+    private static final ForgeConfigSpec.ConfigValue<String> EXTRA_EXCLUDED_FOLDERS;
+
+    private static final ForgeConfigSpec.BooleanValue ARCHIVE_ENABLED;
+    private static final ForgeConfigSpec.ConfigValue<String> ARCHIVE_TRIGGER;
+    private static final ForgeConfigSpec.IntValue ARCHIVE_EVERY_N;
+    private static final ForgeConfigSpec.IntValue MAX_LOCAL_ARCHIVES;
+    private static final ForgeConfigSpec.ConfigValue<String> ARCHIVE_OUTPUT_DIR;
+    private static final ForgeConfigSpec.ConfigValue<String> OFFSITE_MODE;
+    private static final ForgeConfigSpec.ConfigValue<String> LOCAL_COPY_TARGET_DIR;
+    private static final ForgeConfigSpec.ConfigValue<String> WEBDAV_URL;
+    private static final ForgeConfigSpec.ConfigValue<String> WEBDAV_USERNAME;
+    private static final ForgeConfigSpec.ConfigValue<String> WEBDAV_PASSWORD;
+    private static final ForgeConfigSpec.ConfigValue<String> CUSTOM_UPLOAD_COMMAND;
+    private static final ForgeConfigSpec.BooleanValue DELETE_LOCAL_ARCHIVE_AFTER_UPLOAD;
 
     static {
         ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
@@ -72,6 +91,44 @@ public final class EasyRollbackConfig {
                 .define("ownerName", "");
         b.pop();
 
+        b.push("storage");
+        COMPRESS_SNAPSHOTS = b.comment("GZIP-compress archived .mca region files and ZIP-compress world_extra mod data.")
+                .define("compressSnapshots", StorageAndOffsiteConfig.DEFAULT_COMPRESS_SNAPSHOTS);
+        COMPRESSION_LEVEL = b.comment("Deflate compression level (1=fastest, 4=balanced default, 9=smallest).")
+                .defineInRange("compressionLevel", StorageAndOffsiteConfig.DEFAULT_COMPRESSION_LEVEL, 1, 9);
+        MIN_FREE_DISK_SPACE_MB = b.comment("Minimum free disk space (MB) before backup. Triggers emergency prune if low; 0 disables.")
+                .defineInRange("minFreeDiskSpaceMB", StorageAndOffsiteConfig.DEFAULT_MIN_FREE_DISK_SPACE_MB, 0, 102400);
+        EXTRA_EXCLUDED_FOLDERS = b.comment("Comma-separated extra world-root folder names to exclude from world_extra snapshots.")
+                .define("extraExcludedFolders", "");
+        b.pop();
+
+        b.push("offsite_archive");
+        ARCHIVE_ENABLED = b.comment("Asynchronously export standalone restorable .zip archives in background.")
+                .define("archiveEnabled", StorageAndOffsiteConfig.DEFAULT_ARCHIVE_ENABLED);
+        ARCHIVE_TRIGGER = b.comment("When to export/upload standalone .zip archives: MANUAL_ONLY, ALL, or EVERY_N_BACKUPS.")
+                .define("archiveTrigger", StorageAndOffsiteConfig.DEFAULT_ARCHIVE_TRIGGER.name());
+        ARCHIVE_EVERY_N = b.comment("When archiveTrigger=EVERY_N_BACKUPS, export every N automatic backups (plus every manual backup).")
+                .defineInRange("archiveEveryNBackups", StorageAndOffsiteConfig.DEFAULT_ARCHIVE_EVERY_N_BACKUPS, 1, 100);
+        MAX_LOCAL_ARCHIVES = b.comment("Maximum number of local standalone .zip archives retained.")
+                .defineInRange("maxLocalArchives", StorageAndOffsiteConfig.DEFAULT_MAX_LOCAL_ARCHIVES, 1, 100);
+        ARCHIVE_OUTPUT_DIR = b.comment("Optional custom local directory for exported .zip archives.")
+                .define("archiveOutputDir", "");
+        OFFSITE_MODE = b.comment("Off-site delivery mode: DISABLED, LOCAL_COPY, WEBDAV, or CUSTOM_COMMAND.")
+                .define("offsiteMode", StorageAndOffsiteConfig.DEFAULT_OFFSITE_MODE.name());
+        LOCAL_COPY_TARGET_DIR = b.comment("Target folder path for offsiteMode=LOCAL_COPY.")
+                .define("localCopyTargetDir", "");
+        WEBDAV_URL = b.comment("Target directory URL for offsiteMode=WEBDAV.")
+                .define("webdavUrl", "");
+        WEBDAV_USERNAME = b.comment("Username for WebDAV Basic Auth.")
+                .define("webdavUsername", "");
+        WEBDAV_PASSWORD = b.comment("App password / token for WebDAV Basic Auth.")
+                .define("webdavPassword", "");
+        CUSTOM_UPLOAD_COMMAND = b.comment("Shell command for offsiteMode=CUSTOM_COMMAND. Placeholders: {file}, {name}.")
+                .define("customUploadCommand", "");
+        DELETE_LOCAL_ARCHIVE_AFTER_UPLOAD = b.comment("Delete local .zip archive after off-site upload succeeds.")
+                .define("deleteLocalArchiveAfterUpload", StorageAndOffsiteConfig.DEFAULT_DELETE_LOCAL_ARCHIVE_AFTER_UPLOAD);
+        b.pop();
+
         SPEC = b.build();
     }
 
@@ -92,6 +149,30 @@ public final class EasyRollbackConfig {
                     NOTIFY_MESSAGE.get());
         } catch (IllegalStateException ignored) {
             return AutoBackupConfig.defaults();
+        }
+    }
+
+    public static StorageAndOffsiteConfig getStorageAndOffsite() {
+        try {
+            return new StorageAndOffsiteConfig(
+                    COMPRESS_SNAPSHOTS.get().booleanValue(),
+                    COMPRESSION_LEVEL.get().intValue(),
+                    MIN_FREE_DISK_SPACE_MB.get().intValue(),
+                    StorageAndOffsiteConfig.parseCommaList(EXTRA_EXCLUDED_FOLDERS.get()),
+                    ARCHIVE_ENABLED.get().booleanValue(),
+                    StorageAndOffsiteConfig.ArchiveTrigger.parse(ARCHIVE_TRIGGER.get()),
+                    ARCHIVE_EVERY_N.get().intValue(),
+                    MAX_LOCAL_ARCHIVES.get().intValue(),
+                    ARCHIVE_OUTPUT_DIR.get(),
+                    StorageAndOffsiteConfig.OffsiteMode.parse(OFFSITE_MODE.get()),
+                    LOCAL_COPY_TARGET_DIR.get(),
+                    WEBDAV_URL.get(),
+                    WEBDAV_USERNAME.get(),
+                    WEBDAV_PASSWORD.get(),
+                    CUSTOM_UPLOAD_COMMAND.get(),
+                    DELETE_LOCAL_ARCHIVE_AFTER_UPLOAD.get().booleanValue());
+        } catch (IllegalStateException ignored) {
+            return StorageAndOffsiteConfig.defaults();
         }
     }
 

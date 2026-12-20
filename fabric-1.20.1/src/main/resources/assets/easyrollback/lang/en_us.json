@@ -118,7 +118,7 @@
   "easyrollback.ok.perm_granted": "Granted backup & rollback permission to %s.",
   "easyrollback.ok.perm_revoked": "Revoked backup & rollback permission from %s.",
   "easyrollback.ok.rollback_scheduled": "Rollback warning broadcast; executing in %d second(s).",
-  "easyrollback.ok.rollback_done": "Whole-world rollback complete: %d chunk(s), %d online player(s) restored.",
+  "easyrollback.ok.rollback_done": "Whole-world hot rollback complete: synced %s chunk(s), restored %s online player(s) (Pre-rollback snapshot saved in Auto Backups to undo anytime)",
   "easyrollback.chat.auto_backup_soon": "Automatic backup starting in 10 seconds!",
   "easyrollback.chat.auto_backup_done": "Automatic backup completed.",
   "easyrollback.chat.rollback_now": "Executing whole-world hot rollback now...",
@@ -139,5 +139,11 @@
   "easyrollback.gui.confirm_rollback.title_partial": "Confirm Partial-Chunk Rollback",
   "easyrollback.gui.confirm_rollback.meta_partial": "Dim %d (%dx%d chunks) | %s",
   "easyrollback.gui.confirm_rollback.warn_partial": "Warning: Player inventories & outside chunks won't revert; may affect game balance!",
-  "easyrollback.ok.partial_rollback_done": "Partial-chunk rollback complete (Dim %d): updated %d chunk(s)."
+  "easyrollback.ok.partial_rollback_done": "Partial-chunk hot rollback complete: Dim %s restored %s chunk(s) (Pre-rollback snapshot saved in Auto Backups to undo anytime)",
+  "easyrollback.gui.tag.pre_rollback": "[Pre-Rollback] ",
+  "easyrollback.gui.create.recenter": "Center",
+  "easyrollback.gui.create.map_hint": "Click map or WASD to move",
+  "easyrollback.gui.create.map_hover": "Hover Chunk: (%s, %s)",
+  "easyrollback.gui.create.center_chunk": "Center: (%s, %s) [%s chunks]",
+  "easyrollback.gui.create.block_range": "Blocks X[%s..%s] Z[%s..%s]"
 }

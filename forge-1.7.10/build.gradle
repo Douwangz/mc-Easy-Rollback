@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.easyrollback'
-version = '0.1.2'
+version = '0.1.3'
 archivesBaseName = 'easyrollback-1.7.10'
 
 java {

@@ -2,9 +2,11 @@ package com.easyrollback.forge1122.backend;
 
 import com.easyrollback.core.api.IRollbackBackend;
 import com.easyrollback.core.backup.McaBackupEngine;
+import com.easyrollback.core.backup.OffsiteArchiveService;
 import com.easyrollback.core.backup.PartialChunkBackupEngine;
 import com.easyrollback.core.backup.WholeWorldBackupEngine;
 import com.easyrollback.core.config.AutoBackupConfig;
+import com.easyrollback.core.config.StorageAndOffsiteConfig;
 import com.easyrollback.core.i18n.LangText;
 import com.easyrollback.core.index.BackupIndexManager;
 import com.easyrollback.core.model.BackupMetadata;
@@ -164,6 +166,10 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
     }
 
     public int pruneWholeWorldBackups(WorldServer overworld) {
+        return pruneWholeWorldBackups(overworld, null);
+    }
+
+    public int pruneWholeWorldBackups(WorldServer overworld, String protectedBackupId) {
         if (overworld == null) {
             return 0;
         }
@@ -174,7 +180,8 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
 
         syncFromWorld(overworld, indexData);
         List<BackupMetadata> current = indexManager.getBackupsForDimension(BackupMetadata.WHOLE_WORLD_DIM_ID);
-        List<BackupMetadata> toDelete = retentionPolicy.selectBackupsToDelete(current, EasyRollbackConfig.get());
+        List<BackupMetadata> toDelete = retentionPolicy.selectBackupsToDelete(
+                current, EasyRollbackConfig.get(), protectedBackupId);
         if (toDelete.isEmpty()) {
             return 0;
         }
@@ -386,6 +393,14 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
 
             File backupRoot = Forge1122WorldStorageHelper.getBackupRootDir(overworld);
             File worldRootDir = Forge1122WorldStorageHelper.getWorldRootDir(overworld);
+            StorageAndOffsiteConfig storageCfg = EasyRollbackConfig.getStorageAndOffsite();
+
+            if (!ensureSufficientDiskSpace(overworld, indexData, backupRoot, storageCfg, autoBackup)) {
+                return null;
+            }
+            existing = indexManager.getBackupsForDimension(BackupMetadata.WHOLE_WORLD_DIM_ID);
+            latestBackupId = existing.isEmpty() ? null : existing.get(0).getBackupId();
+
             String effectiveNote = (note != null && !note.trim().isEmpty())
                     ? note.trim()
                     : BackupMetadata.formatTimestamp(System.currentTimeMillis());
@@ -393,7 +408,7 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
             ModDataHotReloadBridge.flushBeforeBackup(overworld.getMinecraftServer(), overworld);
 
             BackupMetadata metadata = wholeWorldEngine.createWholeWorldBackup(
-                    backupRoot, worldRootDir, dimRegionDirs, latestBackupId, effectiveNote, autoBackup);
+                    backupRoot, worldRootDir, dimRegionDirs, latestBackupId, effectiveNote, autoBackup, storageCfg);
 
             Forge1122PlayerStateManager.captureOnlinePlayers(
                     wholeWorldEngine.getOnlinePlayersDir(backupRoot, metadata.getBackupId()));
@@ -404,11 +419,83 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
             indexData.addBackup(metadata);
             indexManager.addBackup(metadata);
             overworld.getPerWorldStorage().saveAllData();
+
+            OffsiteArchiveService.submitWholeWorldArchiveIfTriggered(
+                    backupRoot,
+                    worldRootDir != null ? worldRootDir.getName() : "world",
+                    metadata,
+                    dimRegionDirs.keySet(),
+                    storageCfg,
+                    new OffsiteArchiveService.StatusLogger() {
+                        @Override
+                        public void info(String message) {
+                            EasyRollbackMod.LOGGER.info(message);
+                        }
+
+                        @Override
+                        public void warn(String message) {
+                            EasyRollbackMod.LOGGER.warn(message);
+                        }
+                    });
             return metadata;
         } catch (Exception e) {
             EasyRollbackMod.LOGGER.error("Failed to create whole-world backup", e);
             return null;
         }
+    }
+
+    private boolean ensureSufficientDiskSpace(
+            WorldServer overworld,
+            RollbackIndexData indexData,
+            File backupRoot,
+            StorageAndOffsiteConfig storageCfg,
+            boolean autoBackup) {
+        long minBytes = storageCfg.getMinFreeDiskSpaceBytes();
+        if (minBytes <= 0L || backupRoot == null) {
+            return true;
+        }
+        File probe = backupRoot.exists() ? backupRoot : backupRoot.getParentFile();
+        if (probe == null || !probe.exists() || probe.getUsableSpace() >= minBytes) {
+            return true;
+        }
+        EasyRollbackMod.LOGGER.warn(
+                "Low free disk space ({} MB < {} MB threshold); running emergency auto-backup cleanup.",
+                Long.valueOf(probe.getUsableSpace() / (1024L * 1024L)),
+                Integer.valueOf(storageCfg.getMinFreeDiskSpaceMB()));
+        List<Integer> knownDims = collectKnownDimensionIds(backupRoot);
+        AutoBackupConfig autoCfg = EasyRollbackConfig.get();
+        boolean prunedAny = false;
+        while (probe.getUsableSpace() < minBytes) {
+            List<BackupMetadata> current = indexManager.getBackupsForDimension(BackupMetadata.WHOLE_WORLD_DIM_ID);
+            BackupMetadata victim = retentionPolicy.selectOldestEmergencyBackup(current, autoCfg);
+            if (victim == null) {
+                break;
+            }
+            List<String> remainingOldestFirst = new ArrayList<String>();
+            for (int i = current.size() - 1; i >= 0; i--) {
+                String id = current.get(i).getBackupId();
+                if (!victim.getBackupId().equals(id)) {
+                    remainingOldestFirst.add(id);
+                }
+            }
+            try {
+                wholeWorldEngine.deleteWholeWorldSnapshot(backupRoot, victim.getBackupId(), remainingOldestFirst, knownDims);
+                indexData.removeBackup(victim.getBackupId());
+                indexManager.removeBackup(BackupMetadata.WHOLE_WORLD_DIM_ID, victim.getBackupId());
+                prunedAny = true;
+            } catch (Exception e) {
+                EasyRollbackMod.LOGGER.error("Emergency disk cleanup failed for " + victim.getBackupId(), e);
+                break;
+            }
+        }
+        if (prunedAny) {
+            overworld.getPerWorldStorage().saveAllData();
+        }
+        if (probe.getUsableSpace() < minBytes && autoBackup) {
+            EasyRollbackMod.LOGGER.warn("Skipping automatic backup: free disk space still below threshold.");
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -482,12 +569,21 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
             if (targetWorld == null) {
                 return RollbackResult.fail(LangText.of("easyrollback.err.dim_not_loaded"));
             }
+            BackupMetadata preRollbackSnap = createWholeWorldBackupInternal(
+                    BackupMetadata.makePreRollbackNote(System.currentTimeMillis()), true);
             File snapshotDir = partialEngine.getSnapshotDir(backupRoot, targetMeta.getBackupId());
-            return hotRollbackEngine.rollbackPartialChunks(
+            RollbackResult partialRes = hotRollbackEngine.rollbackPartialChunks(
                     targetWorld, snapshotDir,
                     targetMeta.getMinChunkX(), targetMeta.getMaxChunkX(),
                     targetMeta.getMinChunkZ(), targetMeta.getMaxChunkZ());
+            if (partialRes.isSuccess() && preRollbackSnap != null) {
+                pruneWholeWorldBackups(overworld, preRollbackSnap.getBackupId());
+            }
+            return partialRes;
         }
+
+        BackupMetadata preRollbackSnap = createWholeWorldBackupInternal(
+                BackupMetadata.makePreRollbackNote(System.currentTimeMillis()), true);
 
         File wholeWorldRoot = wholeWorldEngine.getWholeWorldRoot(backupRoot);
         File worldRootDir = Forge1122WorldStorageHelper.getWorldRootDir(overworld);
@@ -520,8 +616,12 @@ public class Forge1122RollbackBackend implements IRollbackBackend {
         int restoredPlayers = Forge1122PlayerStateManager.restoreAllPlayersAndWorldMeta(
                 overworld, metaSnapshotDir, worldRootDir);
 
-        wholeWorldEngine.restoreWorldExtraState(metaSnapshotDir, worldRootDir);
+        wholeWorldEngine.restoreWorldExtraState(metaSnapshotDir, worldRootDir, EasyRollbackConfig.getStorageAndOffsite());
         ModDataHotReloadBridge.hotReloadAfterRollback(overworld.getMinecraftServer(), overworld, worldRootDir);
+
+        if (preRollbackSnap != null) {
+            pruneWholeWorldBackups(overworld, preRollbackSnap.getBackupId());
+        }
 
         return RollbackResult.ok(
                 LangText.of("easyrollback.ok.rollback_done", Integer.valueOf(totalChunks), Integer.valueOf(restoredPlayers)),

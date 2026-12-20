@@ -35,6 +35,7 @@ public final class BackupArchiveLayout {
     private static final String REGION_DIR = "region";
     private static final String PREFIX_SOURCE = "source.";
     private static final String PREFIX_FP = "fp.";
+    public static final String GZIP_SUFFIX = ".gz";
 
     public File getDimensionBackupRoot(File backupRoot, int dimId) {
         return new File(backupRoot, "dim_" + dimId);
@@ -183,14 +184,15 @@ public final class BackupArchiveLayout {
                         continue;
                     }
                     if (!promotedHosts.containsKey(mcaName)) {
-                        File oldMca = new File(getSnapshotRegionDir(backupRoot, dimId, deleteBackupId), mcaName);
+                        File oldRegionDir = getSnapshotRegionDir(backupRoot, dimId, deleteBackupId);
+                        File oldMca = findStoredMcaFile(oldRegionDir, mcaName);
                         if (oldMca.isFile()) {
                             File hostRegionDir = getSnapshotRegionDir(backupRoot, dimId, remId);
                             if (!hostRegionDir.exists() && !hostRegionDir.mkdirs()) {
                                 throw new IOException("Failed to create host region dir: "
                                         + hostRegionDir.getAbsolutePath());
                             }
-                            File destMca = new File(hostRegionDir, mcaName);
+                            File destMca = new File(hostRegionDir, oldMca.getName());
                             Files.copy(oldMca.toPath(), destMca.toPath(), StandardCopyOption.REPLACE_EXISTING);
                             promotedHosts.put(mcaName, remId);
                         }
@@ -248,7 +250,24 @@ public final class BackupArchiveLayout {
         if (sourceBackupId == null || sourceBackupId.isEmpty()) {
             sourceBackupId = backupId;
         }
-        return new File(getSnapshotRegionDir(backupRoot, dimId, sourceBackupId), mcaFileName);
+        File regionDir = getSnapshotRegionDir(backupRoot, dimId, sourceBackupId);
+        return findStoredMcaFile(regionDir, mcaFileName);
+    }
+
+    /**
+     * Resolves an archived region file in {@code regionDir}, preferring an uncompressed
+     * {@code .mca} (legacy backups) and transparently falling back to GZIP-compressed {@code .mca.gz}.
+     */
+    public static File findStoredMcaFile(File regionDir, String mcaFileName) {
+        File plain = new File(regionDir, mcaFileName);
+        if (plain.isFile()) {
+            return plain;
+        }
+        File gz = new File(regionDir, mcaFileName + GZIP_SUFFIX);
+        if (gz.isFile()) {
+            return gz;
+        }
+        return plain;
     }
 
     public void updateManifestNote(File backupRoot, int dimId, String backupId, String newNote) throws IOException {

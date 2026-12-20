@@ -137,10 +137,16 @@ public final class Forge1165HotRollbackEngine {
                     if (!archivedMca.isFile()) {
                         continue;
                     }
-                    RegionFile rf = openSnapshots.get(archivedMca);
+                    File readableMca = archivedMca.getName().endsWith(BackupArchiveLayout.GZIP_SUFFIX)
+                            ? new File(targetRegionDir, mcaName)
+                            : archivedMca;
+                    if (!readableMca.isFile()) {
+                        continue;
+                    }
+                    RegionFile rf = openSnapshots.get(readableMca);
                     if (rf == null) {
-                        rf = new RegionFile(archivedMca, archivedMca.getParentFile(), true);
-                        openSnapshots.put(archivedMca, rf);
+                        rf = new RegionFile(readableMca, readableMca.getParentFile(), true);
+                        openSnapshots.put(readableMca, rf);
                     }
                     CompoundNBT chunkTag = readChunkNbt(rf, coord);
                     if (chunkTag != null) {

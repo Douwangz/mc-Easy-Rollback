@@ -65,7 +65,11 @@ public final class McaSafeReplacer {
                 Path preBakPath = new File(targetRegionDir, mcaName + PRE_BAK_SUFFIX).toPath();
 
                 tempPaths.add(tmpPath);
-                Files.copy(srcPath, tmpPath, StandardCopyOption.REPLACE_EXISTING);
+                if (entry.getValue().getName().endsWith(BackupArchiveLayout.GZIP_SUFFIX)) {
+                    CompressionUtils.gzipDecompress(entry.getValue(), tmpPath.toFile());
+                } else {
+                    Files.copy(srcPath, tmpPath, StandardCopyOption.REPLACE_EXISTING);
+                }
 
                 boolean existed = Files.exists(targetPath);
                 if (existed) {

@@ -132,8 +132,14 @@ public final class Forge1122HotRollbackEngine {
                 if (!archivedMca.isFile()) {
                     continue;
                 }
+                File readableMca = archivedMca.getName().endsWith(BackupArchiveLayout.GZIP_SUFFIX)
+                        ? new File(targetRegionDir, mcaName)
+                        : archivedMca;
+                if (!readableMca.isFile()) {
+                    continue;
+                }
 
-                File snapshotDimDir = archivedMca.getParentFile().getParentFile();
+                File snapshotDimDir = readableMca.getParentFile().getParentFile();
                 AnvilChunkLoader loader = loaderCache.get(snapshotDimDir);
                 if (loader == null) {
                     loader = new AnvilChunkLoader(snapshotDimDir, world.getMinecraftServer().getDataFixer());

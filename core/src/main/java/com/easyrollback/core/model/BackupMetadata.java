@@ -16,6 +16,7 @@ public final class BackupMetadata {
 
     public static final int CURRENT_FORMAT_VERSION = 1;
     public static final int WHOLE_WORLD_DIM_ID = Integer.MIN_VALUE;
+    public static final String PRE_ROLLBACK_NOTE_PREFIX = "__PRE_ROLLBACK__:";
 
     private final int formatVersion;
     private final String backupId;
@@ -186,10 +187,22 @@ public final class BackupMetadata {
         return formatTimestamp(timestamp);
     }
 
+    public static String makePreRollbackNote(long timestampMillis) {
+        return PRE_ROLLBACK_NOTE_PREFIX + formatTimestamp(timestampMillis);
+    }
+
+    public boolean isPreRollbackBackup() {
+        return note != null && note.startsWith(PRE_ROLLBACK_NOTE_PREFIX);
+    }
+
     /**
      * Returns the user-facing backup name (custom note if set, otherwise formatted timestamp).
      */
     public String getDisplayName() {
+        if (isPreRollbackBackup()) {
+            String stripped = note.substring(PRE_ROLLBACK_NOTE_PREFIX.length()).trim();
+            return stripped.isEmpty() ? getFormattedTimestamp() : stripped;
+        }
         return (note != null && !note.trim().isEmpty()) ? note : getFormattedTimestamp();
     }
 

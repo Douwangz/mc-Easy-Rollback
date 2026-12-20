@@ -22,6 +22,13 @@ public final class RetentionPolicy {
     public List<BackupMetadata> selectBackupsToDelete(
             List<BackupMetadata> newestFirstBackups,
             AutoBackupConfig config) {
+        return selectBackupsToDelete(newestFirstBackups, config, null);
+    }
+
+    public List<BackupMetadata> selectBackupsToDelete(
+            List<BackupMetadata> newestFirstBackups,
+            AutoBackupConfig config,
+            String protectedBackupId) {
         if (newestFirstBackups == null || newestFirstBackups.size() <= 1 || config == null) {
             return Collections.emptyList();
         }
@@ -49,6 +56,9 @@ public final class RetentionPolicy {
             if (remainingCount <= maxCount && totalBytes <= maxBytes) {
                 break;
             }
+            if (protectedBackupId != null && protectedBackupId.equals(candidate.getBackupId())) {
+                continue;
+            }
             if (protectManual && !candidate.isAutoBackup()) {
                 continue;
             }
@@ -58,5 +68,26 @@ public final class RetentionPolicy {
         }
 
         return toDelete;
+    }
+
+    /**
+     * Selects the single oldest eligible automatic backup to delete during a low-disk-space
+     * emergency, always keeping at least 1 backup and respecting {@code protectManualBackups}.
+     */
+    public BackupMetadata selectOldestEmergencyBackup(
+            List<BackupMetadata> newestFirstBackups,
+            AutoBackupConfig config) {
+        if (newestFirstBackups == null || newestFirstBackups.size() <= 1 || config == null) {
+            return null;
+        }
+        boolean protectManual = config.isProtectManualBackups();
+        for (int i = newestFirstBackups.size() - 1; i >= 0; i--) {
+            BackupMetadata candidate = newestFirstBackups.get(i);
+            if (protectManual && !candidate.isAutoBackup()) {
+                continue;
+            }
+            return candidate;
+        }
+        return null;
     }
 }

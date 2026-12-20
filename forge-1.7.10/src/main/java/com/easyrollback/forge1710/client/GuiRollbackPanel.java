@@ -532,9 +532,11 @@ public class GuiRollbackPanel extends GuiScreen {
                 int textX = thumbX + THUMB_SIZE + 8;
                 int maxTextW = Math.max(36, rightReserveX - textX - 6);
 
-                String typeTag = ClientI18n.format(meta.isAutoBackup()
-                        ? "easyrollback.gui.tag.auto"
-                        : (meta.isPartialChunks() ? "easyrollback.gui.tag.partial" : "easyrollback.gui.tag.manual"));
+                String typeTag = ClientI18n.format(meta.isPreRollbackBackup()
+                        ? "easyrollback.gui.tag.pre_rollback"
+                        : (meta.isAutoBackup()
+                                ? "easyrollback.gui.tag.auto"
+                                : (meta.isPartialChunks() ? "easyrollback.gui.tag.partial" : "easyrollback.gui.tag.manual")));
                 String titleLine = fontRendererObj.trimStringToWidth(typeTag + meta.getDisplayName(), maxTextW);
                 String subRaw = meta.isPartialChunks()
                         ? ClientI18n.format(

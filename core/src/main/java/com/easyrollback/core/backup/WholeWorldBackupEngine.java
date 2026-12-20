@@ -1,5 +1,6 @@
 package com.easyrollback.core.backup;
 
+import com.easyrollback.core.config.StorageAndOffsiteConfig;
 import com.easyrollback.core.model.BackupMetadata;
 import com.easyrollback.core.model.BackupScope;
 import java.io.File;
@@ -14,10 +15,12 @@ import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * Handles whole-world differential backups covering all loaded dimensions' MCA regions
@@ -28,6 +31,7 @@ public final class WholeWorldBackupEngine {
     private static final String WHOLE_WORLD_DIR = "whole_world";
     private static final String META_DIR = "meta";
     private static final String WORLD_EXTRA_DIR = "world_extra";
+    public static final String WORLD_EXTRA_ZIP_FILE = "world_extra.zip";
     private static final String WORLD_MANIFEST_FILE = "world_manifest.properties";
     private static final String FORCED_CHUNKS_FILE = "forced_chunks.properties";
 
@@ -66,8 +70,28 @@ public final class WholeWorldBackupEngine {
      * excluding region/dimension/backup/config folders and Easy Rollback's own index/permission files.
      */
     public long snapshotWorldExtraState(File worldRootDir, File metaSnapshotDir) {
+        return snapshotWorldExtraState(worldRootDir, metaSnapshotDir, StorageAndOffsiteConfig.defaults());
+    }
+
+    public long snapshotWorldExtraState(
+            File worldRootDir,
+            File metaSnapshotDir,
+            StorageAndOffsiteConfig storageConfig) {
         if (worldRootDir == null || !worldRootDir.isDirectory() || metaSnapshotDir == null) {
             return 0L;
+        }
+        StorageAndOffsiteConfig cfg = storageConfig != null ? storageConfig : StorageAndOffsiteConfig.defaults();
+        if (cfg.isCompressSnapshots()) {
+            try {
+                File destZip = new File(metaSnapshotDir, WORLD_EXTRA_ZIP_FILE);
+                return CompressionUtils.zipWorldExtraFolders(
+                        worldRootDir,
+                        destZip,
+                        cfg.getCompressionLevel(),
+                        cfg.getExtraExcludedFolders());
+            } catch (IOException ignored) {
+                // Fall back to uncompressed copy if zipping fails unexpectedly.
+            }
         }
         File extraDestRoot = getWorldExtraDir(metaSnapshotDir);
         File[] children = worldRootDir.listFiles();
@@ -77,7 +101,7 @@ public final class WholeWorldBackupEngine {
         long copiedBytes = 0L;
         for (File child : children) {
             String name = child.getName();
-            if (!child.isDirectory() || isExcludedWorldRootFolder(name)) {
+            if (!child.isDirectory() || isExcludedWorldRootFolder(name, cfg.getExtraExcludedFolders())) {
                 continue;
             }
             copiedBytes += copyDirectoryFiltered(child, new File(extraDestRoot, name), name);
@@ -87,13 +111,26 @@ public final class WholeWorldBackupEngine {
 
     /**
      * Restores archived world-scoped progression & mod state directories from
+     * {@code <metaSnapshotDir>/world_extra.zip} (compressed) or legacy
      * {@code <metaSnapshotDir>/world_extra/} back onto {@code <worldRootDir>/}, removing
      * post-backup extra files inside those mirrored folders while strictly protecting
      * Easy Rollback's own {@code easyrollback_index.dat} and {@code easyrollback_permissions.dat}.
      */
     public int restoreWorldExtraState(File metaSnapshotDir, File worldRootDir) {
+        return restoreWorldExtraState(metaSnapshotDir, worldRootDir, StorageAndOffsiteConfig.defaults());
+    }
+
+    public int restoreWorldExtraState(
+            File metaSnapshotDir,
+            File worldRootDir,
+            StorageAndOffsiteConfig storageConfig) {
         if (metaSnapshotDir == null || worldRootDir == null || !worldRootDir.isDirectory()) {
             return 0;
+        }
+        StorageAndOffsiteConfig cfg = storageConfig != null ? storageConfig : StorageAndOffsiteConfig.defaults();
+        File extraZip = new File(metaSnapshotDir, WORLD_EXTRA_ZIP_FILE);
+        if (extraZip.isFile()) {
+            return CompressionUtils.unzipWorldExtraFolders(extraZip, worldRootDir, cfg.getExtraExcludedFolders());
         }
         File extraSrcRoot = getWorldExtraDir(metaSnapshotDir);
         if (!extraSrcRoot.isDirectory()) {
@@ -109,7 +146,7 @@ public final class WholeWorldBackupEngine {
                 continue;
             }
             String folderName = srcSubDir.getName();
-            if (isExcludedWorldRootFolder(folderName)) {
+            if (isExcludedWorldRootFolder(folderName, cfg.getExtraExcludedFolders())) {
                 continue;
             }
             File targetSubDir = new File(worldRootDir, folderName);
@@ -119,11 +156,14 @@ public final class WholeWorldBackupEngine {
         return restoredFiles;
     }
 
-    private static boolean isExcludedWorldRootFolder(String name) {
+    static boolean isExcludedWorldRootFolder(String name, Set<String> extraExcluded) {
         if (name == null || name.isEmpty()) {
             return true;
         }
         String lower = name.toLowerCase(java.util.Locale.ROOT);
+        if (extraExcluded != null && extraExcluded.contains(lower)) {
+            return true;
+        }
         if (lower.startsWith("dim") && (lower.equals("dimensions") || lower.startsWith("dim-")
                 || (lower.length() > 3 && Character.isDigit(lower.charAt(3))))) {
             return true;
@@ -138,6 +178,17 @@ public final class WholeWorldBackupEngine {
                 || lower.equals("backups")
                 || lower.equals("simplebackups")
                 || lower.equals("ftbbackups")
+                || lower.equals("aroma1997")
+                || lower.equals("aroma1997backup")
+                || lower.equals("dynmap")
+                || lower.equals("bluemap")
+                || lower.equals("journeymap")
+                || lower.equals("xaero")
+                || lower.equals("xaerominimap")
+                || lower.equals("xaeroworldmap")
+                || lower.equals("voxelmap")
+                || lower.equals("schematics")
+                || lower.equals("litematica")
                 || lower.equals("worldedit")
                 || lower.equals("logs")
                 || lower.equals("crash-reports")
@@ -145,7 +196,7 @@ public final class WholeWorldBackupEngine {
                 || lower.equals("cache");
     }
 
-    private static boolean isProtectedOrTransientFile(String relativePath, String fileName) {
+    static boolean isProtectedOrTransientFile(String relativePath, String fileName) {
         if (fileName == null || fileName.isEmpty()) {
             return true;
         }
@@ -374,6 +425,25 @@ public final class WholeWorldBackupEngine {
             String latestBackupId,
             String note,
             boolean autoBackup) throws IOException {
+        return createWholeWorldBackup(
+                backupRoot,
+                worldRootDir,
+                dimensionRegionDirs,
+                latestBackupId,
+                note,
+                autoBackup,
+                StorageAndOffsiteConfig.defaults());
+    }
+
+    public BackupMetadata createWholeWorldBackup(
+            File backupRoot,
+            File worldRootDir,
+            Map<Integer, File> dimensionRegionDirs,
+            String latestBackupId,
+            String note,
+            boolean autoBackup,
+            StorageAndOffsiteConfig storageConfig) throws IOException {
+        StorageAndOffsiteConfig cfg = storageConfig != null ? storageConfig : StorageAndOffsiteConfig.defaults();
         long now = System.currentTimeMillis();
         String backupId = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date(now));
         File wholeWorldRoot = getWholeWorldRoot(backupRoot);
@@ -407,11 +477,17 @@ public final class WholeWorldBackupEngine {
             long dimBytes = 0L;
             for (File changedFile : diff.getChangedFiles()) {
                 String name = changedFile.getName();
-                File dest = new File(snapshotRegionDir, name);
-                Files.copy(changedFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                long len;
+                if (cfg.isCompressSnapshots()) {
+                    File destGz = new File(snapshotRegionDir, name + BackupArchiveLayout.GZIP_SUFFIX);
+                    len = CompressionUtils.gzipCompress(changedFile, destGz, cfg.getCompressionLevel());
+                } else {
+                    File dest = new File(snapshotRegionDir, name);
+                    Files.copy(changedFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    len = dest.length();
+                }
                 dimChanged.add(name);
                 coveredMcaNames.add("dim" + dimId + ":" + name);
-                long len = dest.length();
                 dimBytes += len;
                 totalArchivedBytes += len;
                 sourceMap.put(name, backupId);
@@ -464,7 +540,7 @@ public final class WholeWorldBackupEngine {
 
             // Snapshot world-scoped progression & third-party mod state (FTB Quests/Teams/Chunks,
             // BetterQuesting, Advancements, Stats, data/*.dat excluding Easy Rollback's own files, etc.)
-            totalArchivedBytes += snapshotWorldExtraState(worldRootDir, metaSnapshotDir);
+            totalArchivedBytes += snapshotWorldExtraState(worldRootDir, metaSnapshotDir, cfg);
         }
 
         Properties worldProps = new Properties();

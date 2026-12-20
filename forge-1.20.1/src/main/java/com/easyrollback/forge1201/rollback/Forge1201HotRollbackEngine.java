@@ -166,7 +166,13 @@ public final class Forge1201HotRollbackEngine {
                     if (!archivedMca.isFile()) {
                         continue;
                     }
-                    RegionFile rf = getOrOpenRegion(openSnapshots, archivedMca);
+                    File readableMca = archivedMca.getName().endsWith(BackupArchiveLayout.GZIP_SUFFIX)
+                            ? new File(targetRegionDir, mcaName)
+                            : archivedMca;
+                    if (!readableMca.isFile()) {
+                        continue;
+                    }
+                    RegionFile rf = getOrOpenRegion(openSnapshots, readableMca);
                     CompoundTag chunkTag = readChunkNbt(rf, coord);
                     if (chunkTag != null) {
                         CompoundTag entityTag = null;

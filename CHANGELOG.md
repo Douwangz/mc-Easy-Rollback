@@ -2,6 +2,25 @@
 
 All notable changes to **Easy Rollback** will be documented in this file.
 
+## [0.1.3] - 2026-12-20
+
+### Added
+- **Undo Rollback via Pre-Rollback Safety Snapshot**:
+  - Before executing any whole-world or partial-chunk rollback, the server automatically captures a full-world safety backup into the **Auto Backups** tab labeled `[回档前]` / `[回檔前]` / `[Pre-Rollback]` (protected from immediate retention pruning), allowing instant one-click undo if a rollback was triggered by mistake.
+- **Interactive Visual Chunk Map Selector for Partial-Chunk Backups**:
+  - Upgraded `GuiCreateBackupScreen` across all 5 versions (`Forge 1.7.10 / 1.12.2 / 1.16.5 / 1.20.1`, `Fabric 1.20.1`) with a live `11×11` top-down terrain minimap (`4×4` block samples per chunk using real `MapColor` / `MaterialColor` with elevation shading), cyan player position dot, `N` compass indicator, translucent green selected area + golden border, and live hover chunk coordinates.
+  - Supports 3 effortless ways to shift the target area: **left-click any chunk** on the map, **`WASD` / Arrow keys** (`R` / `Space` to recenter), or the right-side **D-pad (`↑ ↓ ← →` + `回中`)**, with selectable sizes `1x1`, `3x3`, `5x5`, and `9x9` plus live block coordinate range readout.
+- **Tech Modpack & Small Server Disk Compression Optimization** (enabled by default, 100% backwards-compatible):
+  - Transparent GZIP compression for archived differential `.mca` files (`.mca.gz`, configurable deflate level `1–9`, default `4`) with automatic decompression on hot rollback.
+  - Packs `world_extra/` mod/quest progression data into a single `world_extra.zip` (typically 80%–92% smaller than raw JSON/SNBT folders) while preserving legacy `world_extra/` restore compatibility.
+  - Automatically excludes common modpack map/cache/other-backup bloat folders (`dynmap`, `bluemap`, `journeymap`, `xaero*`, `voxelmap`, `schematics`, `litematica`, `aroma1997backup`, etc.) + configurable `extraExcludedFolders`.
+  - Low-disk-space guard (`minFreeDiskSpaceMB`, default `512` MB): triggers emergency auto-backup pruning before snapshotting and safely skips auto-backup if disk remains critically low.
+- **Async Standalone `.zip` Archiving & Off-Site Cloud Backup** (zero external dependencies, low-priority background daemon thread):
+  - Exports drag-and-drop restorable standalone `.zip` world archives on configurable triggers (`MANUAL_ONLY`, `ALL`, `EVERY_N_BACKUPS`).
+  - Supports 3 off-site delivery modes: `LOCAL_COPY` (NAS / secondary disk / cloud sync folder), `WEBDAV` (pure-JDK streaming HTTP `PUT` with Basic Auth for Jianguoyun, Alist, Nextcloud, OwnCloud, Koofr), and `CUSTOM_COMMAND` (`rclone`, `ossutil`, `coscli`, `aws s3`, `scp` via `{file}` / `{name}` placeholders), plus optional `deleteLocalArchiveAfterUpload` for small VPS SSDs.
+- **Automated GitHub Releases CI**:
+  - Pushing any `v*` tag now automatically builds all 5 version jars, generates `SHA256SUMS.txt`, and publishes a GitHub Release with all assets attached.
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed

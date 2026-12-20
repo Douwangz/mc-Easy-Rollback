@@ -1,6 +1,7 @@
 package com.easyrollback.forge1710.config;
 
 import com.easyrollback.core.config.AutoBackupConfig;
+import com.easyrollback.core.config.StorageAndOffsiteConfig;
 import com.easyrollback.forge1710.scheduler.AutoBackupScheduler;
 import java.io.File;
 import java.util.HashSet;
@@ -16,9 +17,12 @@ public final class EasyRollbackConfig {
     private static final String CATEGORY_ROLLBACK = "rollback";
     private static final String CATEGORY_COMPATIBILITY = "compatibility";
     private static final String CATEGORY_PERMISSIONS = "permissions";
+    private static final String CATEGORY_STORAGE = "storage";
+    private static final String CATEGORY_OFFSITE = "offsite_archive";
 
     private static Configuration configuration;
     private static volatile AutoBackupConfig cached = AutoBackupConfig.defaults();
+    private static volatile StorageAndOffsiteConfig storageAndOffsite = StorageAndOffsiteConfig.defaults();
     private static volatile int rollbackCountdownSeconds = AutoBackupConfig.DEFAULT_ROLLBACK_COUNTDOWN_SECONDS;
     private static volatile String rollbackNotifyMessage = AutoBackupConfig.DEFAULT_ROLLBACK_NOTIFY_MESSAGE;
     private static volatile Set<Integer> blacklistedDimensions = new HashSet<Integer>();
@@ -145,6 +149,65 @@ public final class EasyRollbackConfig {
                 "Dedicated server owner username. Leave empty to treat OP level 4 players as owners; singleplayer/LAN always uses the host player.");
         ownerName = configuredOwner != null ? configuredOwner.trim() : "";
 
+        boolean compressSnapshots = configuration.getBoolean(
+                "compressSnapshots", CATEGORY_STORAGE, StorageAndOffsiteConfig.DEFAULT_COMPRESS_SNAPSHOTS,
+                "GZIP-compress archived .mca region files and ZIP-compress world_extra mod data to cut disk usage.");
+        int compressionLevel = configuration.getInt(
+                "compressionLevel", CATEGORY_STORAGE, StorageAndOffsiteConfig.DEFAULT_COMPRESSION_LEVEL, 1, 9,
+                "Deflate compression level (1=fastest, 4=balanced default for small servers, 9=smallest).");
+        int minFreeDiskSpaceMB = configuration.getInt(
+                "minFreeDiskSpaceMB", CATEGORY_STORAGE, StorageAndOffsiteConfig.DEFAULT_MIN_FREE_DISK_SPACE_MB, 0, 102400,
+                "Minimum free disk space (MB) required before creating a backup. Triggers emergency pruning if low; 0 disables.");
+        String extraExcludedRaw = configuration.getString(
+                "extraExcludedFolders", CATEGORY_STORAGE, "",
+                "Comma-separated extra world-root folder names to skip during world_extra snapshots.");
+
+        boolean archiveEnabled = configuration.getBoolean(
+                "archiveEnabled", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_ARCHIVE_ENABLED,
+                "Asynchronously export standalone restorable .zip archives in background.");
+        String archiveTriggerRaw = configuration.getString(
+                "archiveTrigger", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_ARCHIVE_TRIGGER.name(),
+                "When to export/upload standalone .zip archives: MANUAL_ONLY, ALL, or EVERY_N_BACKUPS.");
+        int archiveEveryN = configuration.getInt(
+                "archiveEveryNBackups", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_ARCHIVE_EVERY_N_BACKUPS, 1, 100,
+                "When archiveTrigger=EVERY_N_BACKUPS, export every N automatic backups (plus every manual backup).");
+        int maxLocalArchives = configuration.getInt(
+                "maxLocalArchives", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_MAX_LOCAL_ARCHIVES, 1, 100,
+                "Maximum number of local standalone .zip archives retained in archives/.");
+        String archiveOutputDir = configuration.getString(
+                "archiveOutputDir", CATEGORY_OFFSITE, "",
+                "Optional custom local directory for exported .zip archives. Leave empty for <backupRoot>/archives/.");
+        String offsiteModeRaw = configuration.getString(
+                "offsiteMode", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_OFFSITE_MODE.name(),
+                "Off-site delivery mode: DISABLED, LOCAL_COPY (NAS/sync folder), WEBDAV (Jianguoyun/Alist/Nextcloud), or CUSTOM_COMMAND (rclone/ossutil/s3/scp).");
+        String localCopyTargetDir = configuration.getString(
+                "localCopyTargetDir", CATEGORY_OFFSITE, "",
+                "Target folder path for offsiteMode=LOCAL_COPY (e.g. NAS mount or OneDrive/Jianguoyun sync folder).");
+        String webdavUrl = configuration.getString(
+                "webdavUrl", CATEGORY_OFFSITE, "",
+                "Target directory URL for offsiteMode=WEBDAV (e.g. https://dav.jianguoyun.com/dav/mc-backups/).");
+        String webdavUsername = configuration.getString(
+                "webdavUsername", CATEGORY_OFFSITE, "",
+                "Username for WebDAV Basic Auth.");
+        String webdavPassword = configuration.getString(
+                "webdavPassword", CATEGORY_OFFSITE, "",
+                "App password / token for WebDAV Basic Auth.");
+        String customUploadCommand = configuration.getString(
+                "customUploadCommand", CATEGORY_OFFSITE, "",
+                "Shell command for offsiteMode=CUSTOM_COMMAND. Placeholders: {file} (full zip path), {name} (zip filename). Example: rclone copy \"{file}\" remote:mc-backups/");
+        boolean deleteLocalAfterUpload = configuration.getBoolean(
+                "deleteLocalArchiveAfterUpload", CATEGORY_OFFSITE, StorageAndOffsiteConfig.DEFAULT_DELETE_LOCAL_ARCHIVE_AFTER_UPLOAD,
+                "Delete the local standalone .zip after off-site upload succeeds (useful for small VPS SSDs).");
+
+        storageAndOffsite = new StorageAndOffsiteConfig(
+                compressSnapshots, compressionLevel, minFreeDiskSpaceMB,
+                StorageAndOffsiteConfig.parseCommaList(extraExcludedRaw),
+                archiveEnabled, StorageAndOffsiteConfig.ArchiveTrigger.parse(archiveTriggerRaw),
+                archiveEveryN, maxLocalArchives, archiveOutputDir,
+                StorageAndOffsiteConfig.OffsiteMode.parse(offsiteModeRaw),
+                localCopyTargetDir, webdavUrl, webdavUsername, webdavPassword,
+                customUploadCommand, deleteLocalAfterUpload);
+
         if (configuration.hasChanged()) {
             configuration.save();
         }
@@ -152,6 +215,10 @@ public final class EasyRollbackConfig {
 
     public static AutoBackupConfig get() {
         return cached;
+    }
+
+    public static StorageAndOffsiteConfig getStorageAndOffsite() {
+        return storageAndOffsite;
     }
 
     public static String getOwnerName() {
